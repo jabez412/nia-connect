@@ -1,4 +1,3 @@
-
 window.NiaGeo = (function () {
   const COUNTIES = [
     "Baringo","Bomet","Bungoma","Busia","Elgeyo-Marakwet","Embu","Garissa","Homa Bay","Isiolo","Kajiado",
@@ -52,7 +51,6 @@ window.NiaGeo = (function () {
     "Vihiga":[0.0768,34.7228],"Wajir":[1.7471,40.0573],"West Pokot":[1.2389,35.1119]
   };
 
-  /* Expanded offline hub coordinates across all major Kenyan towns & estates */
   const PLACE_COORDS = {
     "rongo university":[-0.822,34.602],"rongo":[-0.758,34.599],"awendo":[-0.901,34.535],"migori town":[-1.063,34.473],"uriri":[-0.946,34.502],"kehancha":[-1.185,34.621],
     "maseno university":[-0.005,34.603],"kisumu central":[-0.0917,34.768],"milimani":[-0.103,34.756],"kondele":[-0.078,34.776],"mamboleo":[-0.048,34.788],
@@ -88,10 +86,8 @@ window.NiaGeo = (function () {
     if (!cp.profilePicVisibility) { cp.profilePicVisibility = "request"; ch = true; }
     if (typeof cp.pausedAll !== "boolean") { cp.pausedAll = false; ch = true; }
     if (!cp.whoCanInitiate) { cp.whoCanInitiate = "anyone"; ch = true; }
-    if (!cp.notifPrefs) { cp.notifPrefs = { msg:true, likes:true, reqs:true, calls:true }; ch = true; }
+    if (!cp.notifPrefs) { cp.notifPrefs = { msg:true, likes:true, reqs:true, calls:true, waves:true }; ch = true; }
     if (!cp.privacy) { cp.privacy = { showOnlineStatus:true, showLastSeen:true, allowNearbyDiscovery:true, hideFromNearby:false }; ch = true; }
-    if (typeof cp.privacy.allowNearbyDiscovery !== "boolean") { cp.privacy.allowNearbyDiscovery = true; ch = true; }
-    if (typeof cp.privacy.hideFromNearby !== "boolean") { cp.privacy.hideFromNearby = false; ch = true; }
     return { record: cp, changed: ch };
   }
 
