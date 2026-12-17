@@ -13,7 +13,6 @@ body{font-family:"Plus Jakarta Sans",-apple-system,BlinkMacSystemFont,sans-serif
 #viewHome .container,#viewInfo .container{width:100%;max-width:1160px;margin:0 auto;padding:0 24px}
 #viewInfo .header-inner{display:flex;align-items:center;justify-content:space-between;height:76px;position:relative}
 
-/* SLEEK FLOATING PILL HEADER ON HOMEPAGE */
 .home-float-header{position:sticky;top:12px;z-index:90;padding:8px 0 4px}
 .home-nav-pill{display:flex;align-items:center;justify-content:space-between;height:66px;padding:0 12px 0 18px;background:rgba(255,253,249,.82);backdrop-filter:blur(18px);border:1px solid rgba(109,29,75,.12);border-radius:var(--radius-pill);box-shadow:0 10px 30px rgba(85,22,59,.08);position:relative}
 .home-header-actions{display:flex;align-items:center;gap:8px}
@@ -27,7 +26,6 @@ body{font-family:"Plus Jakarta Sans",-apple-system,BlinkMacSystemFont,sans-serif
 .nav-divider{height:1px;background:var(--border-warm);margin:5px 8px}
 .nav-link--signin{background:linear-gradient(135deg,var(--plum-main),var(--plum-deep));color:#fff;justify-content:center}
 
-/* YOUTHFUL HERO STAGE */
 .home-hero{padding:26px 0 42px}
 .hero-stage{display:grid;grid-template-columns:1.05fr .95fr;gap:38px;align-items:center}
 .hero-copy-col{display:flex;flex-direction:column;align-items:flex-start;gap:18px}
@@ -78,7 +76,6 @@ body{font-family:"Plus Jakarta Sans",-apple-system,BlinkMacSystemFont,sans-serif
 .info-subcard h3{font-family:"Fraunces",Georgia,serif;font-size:1.08rem;color:var(--plum-deep);margin-bottom:5px}
 .info-subcard p{font-size:.88rem;color:var(--text-muted)}
 
-/* CLEAN 3-ITEM APP HEADER */
 .app-container{width:100%;max-width:1060px;margin:0 auto;padding:0 20px}
 .app-header-inner{display:flex;align-items:center;justify-content:space-between;min-height:68px;padding:6px 0;gap:10px}
 .nav-chip-btn{background:var(--bg-ivory);border:1px solid var(--border-warm);color:var(--plum-main);font-family:inherit;font-size:.82rem;font-weight:700;padding:6px 13px;border-radius:var(--radius-pill);cursor:pointer}
@@ -160,7 +157,6 @@ body{font-family:"Plus Jakarta Sans",-apple-system,BlinkMacSystemFont,sans-serif
 .preview-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .preview-edit-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 
-/* BADOO-STYLE PEOPLE NEAR YOU PHOTO GRID */
 .badoo-photo-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
 .badoo-card{position:relative;border-radius:20px;overflow:hidden;background:#291420;aspect-ratio:3/4;cursor:pointer;box-shadow:0 12px 26px rgba(41,20,32,.14);transition:transform var(--transition)}
 .badoo-card:hover{transform:translateY(-3px)}
