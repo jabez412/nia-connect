@@ -50,25 +50,12 @@ window.NiaGeo = (function () {
   const formatAuthorLocation = r => { const a = (r.area || r.legacySubcounty || r.subcounty || "").trim(); return a ? `Nairobi County · ${a}` : "Nairobi County"; };
   const getAreasForCounty = () => NAIROBI_AREAS;
 
-  function migrateRecord(rec) {
-    if (!rec || typeof rec !== "object") return { record: rec, changed: false };
-    let ch = false, cp = { ...rec };
-    if (cp.gender) { const ng = normalizeGender(cp.gender); if (ng !== cp.gender) { cp.gender = ng; ch = true; } }
-    if (cp.county !== "Nairobi") { cp.county = "Nairobi"; ch = true; }
-    if (typeof cp.area !== "string") cp.area = cp.subcounty || "";
-    if (!cp.profilePicVisibility) { cp.profilePicVisibility = "request"; ch = true; }
-    if (typeof cp.pausedAll !== "boolean") { cp.pausedAll = false; ch = true; }
-    if (!cp.whoCanInitiate) { cp.whoCanInitiate = "anyone"; ch = true; }
-    if (!cp.notifPrefs) { cp.notifPrefs = { msg:true, likes:true, reqs:true, calls:true, waves:true }; ch = true; }
-    if (!cp.privacy) { cp.privacy = { showOnlineStatus:true, showLastSeen:true, allowNearbyDiscovery:true, hideFromNearby:false }; ch = true; }
-    return { record: cp, changed: ch };
-  }
-
   const WORD_DIGITS = { zero:"0",oh:"0",sifuri:"0",nought:"0",one:"1",moja:"1",two:"2",mbili:"2",three:"3",tatu:"3",four:"4",nne:"4",five:"5",tano:"5",six:"6",sita:"6",seven:"7",saba:"7",eight:"8",nane:"8",nine:"9",tisa:"9" };
   function containsBlockedContactInfo(text) {
     const raw = String(text || "");
     if (/\S+@\S+\.\S+/.test(raw) || /(?:https?:\/\/|www\.|wa\.me|t\.me)/i.test(raw)) return true;
-    if (/\b(whatsapp|whatsap|watsap|telegram|snapchat)\b/i.test(raw) && /\d|@/.test(raw)) return true;
+    if (/\b(whatsapp|whatsap|watsap|telegram|snapchat)\b/i.test(raw)) return true;
+    if (/\b(rates|incall|outcall|price\s*list|escort|tuma\s*fare|send\s*fare|till\s*no|paybill)\b/i.test(raw)) return true;
     if (/@[a-z0-9_]{3,}/i.test(raw)) return true;
     let norm = raw.replace(/[0-9]\uFE0F?\u20E3/g, m => m[0]);
     norm = norm.replace(/\b(zero|oh|sifuri|nought|one|moja|two|mbili|three|tatu|four|nne|five|tano|six|sita|seven|saba|eight|nane|nine|tisa)\b/gi, w => WORD_DIGITS[w.toLowerCase()] || w);
@@ -117,12 +104,6 @@ window.NiaGeo = (function () {
     return { country:"Kenya", county:"Nairobi", area: bestArea };
   }
 
-  function resolveMemberCoords(rec) {
-    if (rec && rec.discoveryCoords && typeof rec.discoveryCoords.lat === "number") return { lat: rec.discoveryCoords.lat, lng: rec.discoveryCoords.lng, kind: "gps_saved" };
-    const fb = lookupKnownCoords("Nairobi", rec && rec.area);
-    return { lat: fb.lat, lng: fb.lng, kind: "area_index" };
-  }
-
-  return { COUNTIES, getAreasForCounty, normalizeGender, normalizeCountyName, formatCountyLabel, formatAuthorLocation, migrateRecord, containsBlockedContactInfo, haversineKm, formatDistanceLabel, geocodeDestination, reverseGeocode, resolveMemberCoords };
+  return { COUNTIES, getAreasForCounty, normalizeGender, normalizeCountyName, formatCountyLabel, formatAuthorLocation, containsBlockedContactInfo, haversineKm, formatDistanceLabel, geocodeDestination, reverseGeocode };
 })();
 
