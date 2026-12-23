@@ -1,14 +1,5 @@
 
- <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="locations.js"></script>
-  <script src="app-core.js"></script>
-  <script src="app.js"></script>
-</body>
-</html>
-
-Step B: Replace app.js With This Complete File
-
-(function () {
+ (function () {
   const C = window.NiaCore;
   const { sb, G, $, escapeHtml, avatarBg, showToast, formatRelativeTime, shareSiteOrLink, getDraft, setDraft, getPublicMediaUrl, getSignedPrivateUrl, compressImageBlob, uploadToBucket, MOOD_TEMPLATES, state, getMember, isMemberVerified, getVerificationBadgeHtml, isUserGenuinelyOnline, getMyExistingIntro, isHiddenFromViewer, handleInstallAppClick, loadPublicData, loadNearbyMembersRpc, loadPrivateUserData, openConfirmModal, openLightbox, requireAdultConsent, openReportModal, openMpesaTopUpModal, openLiveSelfieModal, openSignInModal, openRegisterModal, closeAllModals, hydrateSignedInUser, performSignOut, addNotification, isBlockedBetween, blockMember, unblockMember, sendPrivateMessage, toggleVoiceRecording, stopVoiceTimer, initiatePrivateCall } = C;
 
