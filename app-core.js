@@ -1,7 +1,7 @@
 
 window.NiaCore = (function () {
-  const SUPABASE_URL = "https://mbvfbcqnrodxpgadirch.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_FDt4swskW9gi4WJkqHFaiw_C5LeXOwh";
+  const SUPABASE_URL = "https://ukntpynectovxjjumlqv.supabase.co";
+const SUPABASE_KEY = "sb_publishable_l_0bEhV1_JRfS6XAZXENyA_cr7F-SfD";
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
   const G = window.NiaGeo;
