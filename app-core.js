@@ -1,7 +1,7 @@
 
 window.NiaCore = (function () {
   const SUPABASE_URL = "https://ukntpynectovxjjumlqv.supabase.co";
-const SUPABASE_KEY = "sb_publishable_l_0bEhV1_JRfS6XAZXENyA_cr7F-SfD";
+  const SUPABASE_KEY = "sb_publishable_l_0bEhV1_JRfS6XAZXENyA_cr7F-SfD";
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
   const G = window.NiaGeo;
@@ -85,7 +85,6 @@ const SUPABASE_KEY = "sb_publishable_l_0bEhV1_JRfS6XAZXENyA_cr7F-SfD";
     showToast(/iphone|ipad|ipod/i.test(navigator.userAgent) ? "iPhone: Tap Share in Safari → 'Add to Home Screen'." : "Android Chrome: Tap ⋮ → 'Install app'.");
   }
 
-  /* DATA LOADERS & REALTIME */
   async function loadPublicData() {
     const { data: profs } = await sb.from("profiles").select("id,name,age,gender,county,area,hidden_areas,verification_status,profile_photo_path,profile_pic_visibility,allow_waves,paused_all,on_break,hide_from_nearby,allow_nearby_discovery,show_online_status,show_last_seen,who_can_initiate,is_online,last_seen_at,boosted_until");
     state.profilesMap.clear(); (profs || []).forEach(p => state.profilesMap.set(p.id, mapProfile(p)));
@@ -132,7 +131,6 @@ const SUPABASE_KEY = "sb_publishable_l_0bEhV1_JRfS6XAZXENyA_cr7F-SfD";
       .subscribe();
   }
 
-  /* MODALS */
   document.querySelectorAll("[data-pw-for]").forEach(b => b.addEventListener("click", () => { const i = $(b.getAttribute("data-pw-for")), p = i.type === "password"; i.type = p ? "text" : "password"; b.textContent = p ? "Hide" : "Show"; }));
   let confirmCallback = null;
   function openConfirmModal(t, m, fn, ok = "Confirm") { $("confirmModalTitle").textContent = t; $("confirmModalMsg").textContent = m; $("okConfirmBtn").textContent = ok; confirmCallback = fn; $("confirmModal").classList.add("is-open"); }
@@ -153,14 +151,12 @@ const SUPABASE_KEY = "sb_publishable_l_0bEhV1_JRfS6XAZXENyA_cr7F-SfD";
   const closeReport = () => $("reportModal").classList.remove("is-open"); $("closeReportModal").addEventListener("click", closeReport); $("reportModal").addEventListener("click", e => { if (e.target === $("reportModal")) closeReport(); });
   $("reportForm").addEventListener("submit", async e => { e.preventDefault(); await sb.from("moderation_reports").insert({ ref:"REP-"+Date.now().toString(36).toUpperCase(), target_type:state.reportTarget.t, target_id:String(state.reportTarget.id), display_label:state.reportTarget.lbl, reason:$("reportReason").value, explanation:$("reportExplanation").value.trim(), reporter_id:state.user?.id||null }); closeReport(); showToast("Report submitted."); });
 
-  /* M-PESA MODAL */
   function openMpesaTopUpModal() { if (!state.user) { openSignInModal("Sign in to top up tokens."); return; } if (state.user.verif_phone) $("mpesaPhoneInput").value = state.user.verif_phone; $("mpesaTopUpModal").classList.add("is-open"); }
   $("closeMpesaModal").addEventListener("click", () => $("mpesaTopUpModal").classList.remove("is-open"));
   $("mpesaBundlesGrid").querySelectorAll(".mpesa-bundle-btn").forEach(b => b.addEventListener("click", () => { $("mpesaBundlesGrid").querySelectorAll(".mpesa-bundle-btn").forEach(x => x.classList.remove("is-selected")); b.classList.add("is-selected"); state.mpesaBundle = { kes:Number(b.getAttribute("data-kes")), tokens:Number(b.getAttribute("data-tok")) }; }));
   $("mpesaStkBtn").addEventListener("click", async () => { const ph = $("mpesaPhoneInput").value.trim(); if (!ph) { showToast("Enter Safaricom M-Pesa number."); return; } try { const res = await fetch("/api/mpesa/stkpush", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify({ userId:state.user.id, phone:ph, kes:state.mpesaBundle.kes, tokens:state.mpesaBundle.tokens }) }); if (!res.ok) throw new Error(); showToast("STK Push sent — check your phone."); } catch { showToast("Live Daraja server not deployed yet — use Simulate M-Pesa Payment below!"); } });
   $("mpesaSimulateBtn").addEventListener("click", async () => { const ph = $("mpesaPhoneInput").value.trim() || "0700000000"; const { data, error } = await sb.rpc("simulate_mpesa_topup", { p_kes:state.mpesaBundle.kes, p_tokens:state.mpesaBundle.tokens, p_phone:ph }); if (error || !data?.ok) { showToast(error?.message || "Top-up failed."); return; } await loadPrivateUserData(); state.onRefreshUI("all"); $("mpesaTopUpModal").classList.remove("is-open"); showToast(`+${state.mpesaBundle.tokens} Paid Tokens credited!`); });
 
-  /* LIVE FRONT CAMERA + MEDIAPIPE VERIFICATION */
   function openLiveSelfieModal() { if (!state.user) return; const prompts = [{ type:"blink", text:"Look at camera and blink twice" }, { type:"turn", text:"Turn your head slightly left" }]; state.selfiePrompt = prompts[Math.floor(Math.random()*prompts.length)]; state.selfieLivenessPassed = false; $("selfiePromptText").textContent = state.selfiePrompt.text; $("selfieStatusText").textContent = "Tap Start Front Camera to begin."; $("submitLiveSelfieBtn").hidden = true; $("startSelfieCamBtn").hidden = false; if (state.user.verif_phone) $("selfiePhoneInput").value = state.user.verif_phone; $("liveSelfieModal").classList.add("is-open"); }
   function closeLiveSelfieModal() { if (state.selfieStream) { state.selfieStream.getTracks().forEach(t => t.stop()); state.selfieStream = null; } $("selfieVideo").srcObject = null; $("liveSelfieModal").classList.remove("is-open"); }
   $("closeLiveSelfieModal").addEventListener("click", closeLiveSelfieModal);
@@ -198,7 +194,6 @@ const SUPABASE_KEY = "sb_publishable_l_0bEhV1_JRfS6XAZXENyA_cr7F-SfD";
     closeLiveSelfieModal(); await loadPrivateUserData(); await loadPublicData(); state.onRefreshUI("all"); showToast(data.status === "verified" ? "Verified ✓!" : "Live selfie submitted for Admin review.");
   });
 
-  /* AUTH */
   const closeSignInModal = () => $("signInModal").classList.remove("is-open"), closeRegisterModal = () => $("registerModal").classList.remove("is-open"), closeResetPwModal = () => $("resetPwModal").classList.remove("is-open");
   function openSignInModal(ctx = "") { closeRegisterModal(); closeResetPwModal(); $("loginError").classList.remove("is-visible"); $("signInNotFoundBox").hidden = true; $("signInContextNote").textContent = ctx || "Sign in with your existing account."; $("signInModal").classList.add("is-open"); }
   function openRegisterModal(ctx = "") { closeSignInModal(); closeResetPwModal(); $("regStep1").hidden = false; $("regStep2").hidden = true; $("regStep1Error").classList.remove("is-visible"); $("registerError").classList.remove("is-visible"); state.regOpenedAt = Date.now(); const a = Math.floor(Math.random()*6)+2, b = Math.floor(Math.random()*6)+2; state.regMathAns = a + b; $("regMathPrompt").textContent = `Quick check: ${a} + ${b} = ?`; $("regMathAnswer").value = ""; $("registerContextNote").textContent = ctx || "Nairobi · No photo required · 18+ only."; $("registerModal").classList.add("is-open"); }
@@ -228,7 +223,6 @@ const SUPABASE_KEY = "sb_publishable_l_0bEhV1_JRfS6XAZXENyA_cr7F-SfD";
   $("recoverySetPwForm").addEventListener("submit", async e => { e.preventDefault(); const { error } = await sb.auth.updateUser({ password:$("recNewPwInput").value }); if (error) { showToast(error.message); return; } $("recoverySetPwModal").classList.remove("is-open"); showToast("Password updated!"); });
   async function performSignOut() { if (state.user) await sb.from("profiles").update({ is_online:false, last_seen_at:new Date().toISOString() }).eq("id", state.user.id); await sb.auth.signOut(); if (state.rtChannel) sb.removeChannel(state.rtChannel); state.user = null; state.onNavigate("home"); showToast("Signed out."); }
 
-  /* NOTIFICATIONS, BLOCKS, MESSAGING, VOICE NOTES & WEBRTC CALLS */
   async function addNotification(uid, { type, category, text, targetTab = "inbox", refId = "" }) { if (!uid) return; const rec = getMember(uid), p = (rec && rec.notif_prefs) || { msg:true, likes:true, reqs:true, calls:true, waves:true }; if (category && p[category] === false) return; await sb.from("notifications").insert({ user_id:uid, n_type:type, text, target_tab:targetTab, ref_id:String(refId||"") }); }
   async function isBlockedBetween(otherId) { if (!state.user || !otherId) return false; if (state.myBlocks.has(otherId)) return true; const { data } = await sb.from("blocks").select("blocker_id").eq("blocker_id", otherId).eq("blocked_id", state.user.id).maybeSingle(); return Boolean(data); }
   async function blockMember(targetId, name) { if (!state.user) return; await sb.from("blocks").upsert({ blocker_id:state.user.id, blocked_id:targetId }); await sb.from("photo_requests").delete().or(`and(owner_id.eq.${state.user.id},requester_id.eq.${targetId}),and(owner_id.eq.${targetId},requester_id.eq.${state.user.id})`); state.activeThreadId = null; state.mobileChatOpen = false; await loadPrivateUserData(); await loadPublicData(); state.onRefreshUI("all"); showToast(`${name} blocked.`); }
@@ -302,4 +296,5 @@ const SUPABASE_KEY = "sb_publishable_l_0bEhV1_JRfS6XAZXENyA_cr7F-SfD";
 
   return { sb, G, $, escapeHtml, localNowIso, buildThreadId, avatarBg, showToast, formatRelativeTime, shareSiteOrLink, getDraft, setDraft, getPublicMediaUrl, getSignedPrivateUrl, compressImageBlob, uploadToBucket, MOOD_TEMPLATES, state, getMember, isMemberVerified, getVerificationBadgeHtml, isUserGenuinelyOnline, getMyExistingIntro, isHiddenFromViewer, handleInstallAppClick, loadPublicData, loadNearbyMembersRpc, loadPrivateUserData, openConfirmModal, openLightbox, requireAdultConsent, openReportModal, openMpesaTopUpModal, openLiveSelfieModal, openSignInModal, openRegisterModal, closeAllModals, hydrateSignedInUser, performSignOut, addNotification, isBlockedBetween, blockMember, unblockMember, sendPrivateMessage, toggleVoiceRecording, stopVoiceTimer, initiatePrivateCall };
 })();
+
 
