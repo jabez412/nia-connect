@@ -1,4 +1,3 @@
-
 window.NiaGeo = (function () {
   const COUNTIES = ["Nairobi"];
 
@@ -104,6 +103,5 @@ window.NiaGeo = (function () {
     return { country:"Kenya", county:"Nairobi", area: bestArea };
   }
 
-  return { COUNTIES, getAreasForCounty, normalizeGender, normalizeCountyName, formatCountyLabel, formatAuthorLocation, containsBlockedContactInfo, haversineKm, formatDistanceLabel, geocodeDestination, reverseGeocode };
+  return { COUNTIES, getAreasForCounty, normalizeGender, normalizeCountyName, formatCountyLabel, formatAuthorLocation, containsBlockedContactInfo, haversineKm, formatDistanceLabel, lookupKnownCoords, geocodeDestination, reverseGeocode };
 })();
-
