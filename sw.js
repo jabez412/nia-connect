@@ -1,4 +1,4 @@
- const CACHE_NAME = "nia-connect-shell-v2";
+const CACHE_NAME = "nia-connect-shell-v3";
 const SHELL_ASSETS = ["./index.html", "./styles.css", "./locations.js", "./app-core.js", "./app.js", "./manifest.json"];
 
 self.addEventListener("install", e => {
@@ -23,7 +23,3 @@ self.addEventListener("fetch", e => {
     }).catch(() => caches.match(e.request))
   );
 });
-
-
-
-      
