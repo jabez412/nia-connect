@@ -1,7 +1,7 @@
 
 (function () {
   const C = window.NiaCore;
-  const { sb, G, $, escapeHtml, avatarBg, showToast, formatRelativeTime, formatLastSeen, shareSiteOrLink, getDraft, setDraft, getPublicMediaUrl, getSignedPrivateUrl, compressImageBlob, uploadToBucket, MOOD_TEMPLATES, state, getMember, isMemberVerified, getVerificationBadgeHtml, isUserGenuinelyOnline, getMyExistingIntro, isHiddenFromViewer, handleInstallAppClick, loadPublicData, loadNearbyMembersRpc, loadPrivateUserData, openConfirmModal, openLightbox, requireAdultConsent, openReportModal, openMpesaTopUpModal, openLiveSelfieModal, openSignInModal, openRegisterModal, closeAllModals, hydrateSignedInUser, performSignOut, addNotification, blockMember, unblockMember, sendPrivateMessage, toggleVoiceRecording, initiatePrivateCall } = C;
+  const { sb, G, $, escapeHtml, avatarBg, showToast, formatRelativeTime, formatLastSeen, shareSiteOrLink, getDraft, setDraft, getPublicMediaUrl, getSignedPrivateUrl, compressImageBlob, uploadToBucket, MOOD_TEMPLATES, state, getMember, isMemberVerified, getVerificationBadgeHtml, isUserGenuinelyOnline, getMyExistingIntro, isHiddenFromViewer, handleInstallAppClick, hydratePublicFromCache, loadPublicData, loadMingleData, loadNearbyMembersRpc, loadPrivateUserData, openConfirmModal, openLightbox, requireAdultConsent, openReportModal, openMpesaTopUpModal, openLiveSelfieModal, openSignInModal, openRegisterModal, closeAllModals, hydrateSignedInUser, performSignOut, addNotification, isBlockedBetween, blockMember, unblockMember, canInitiateWith, sendPrivateMessage, toggleVoiceRecording, initiatePrivateCall } = C;
 
   state.onNavigate = navigateTo;
   state.onRefreshUI = () => {
@@ -12,73 +12,51 @@
     if (state.currentPage === "admin") loadAndRenderAdmin();
   };
 
-  /* INSTANT UNREAD BADGE & MESSAGE READ HELPERS */
   function getUnreadCounts() {
-    const uid = state.user?.id;
-    if (!uid) return { msgs:0, notifs:0, likes:0 };
-    const msgs = state.conversations.reduce((acc, c) => acc + (state.messagesByThread[c.id] || []).filter(m => m.recipient_id === uid && !m.read_at).length, 0);
-    const notifs = state.notifications.filter(n => n.unread).length;
-    const likes = state.notifications.filter(n => n.unread && n.n_type === "like").length;
-    return { msgs, notifs, likes };
+    const uid = state.user?.id; if (!uid) return { msgs:0, notifs:0, likes:0 };
+    const msgs = state.conversations.reduce((a, c) => a + (state.messagesByThread[c.id]||[]).filter(m => m.recipient_id===uid && !m.read_at).length, 0);
+    return { msgs, notifs:state.notifications.filter(n => n.unread).length, likes:state.notifications.filter(n => n.unread && n.n_type==="like").length };
   }
-
   function markThreadReadInMemoryAndDb(tid) {
-    if (!state.user || !tid) return;
-    const uid = state.user.id, nowIso = new Date().toISOString();
-    let changed = false;
+    if (!state.user || !tid) return; const uid = state.user.id, nowIso = new Date().toISOString(); let changed = false;
     (state.messagesByThread[tid] || []).forEach(m => { if (m.recipient_id === uid && !m.read_at) { m.read_at = nowIso; changed = true; } });
-    state.notifications.forEach(n => { if (n.unread && n.ref_id === tid && (n.n_type === "message" || n.n_type === "voice" || n.n_type === "media")) { n.unread = false; changed = true; } });
-    if (changed) {
-      renderHeaderAuth(); updateBottomNavBadges();
-      sb.from("messages").update({ read_at:nowIso }).eq("conversation_id", tid).eq("recipient_id", uid).is("read_at", null).then(() => {});
-      sb.from("notifications").update({ unread:false }).eq("user_id", uid).eq("ref_id", tid).eq("unread", true).then(() => {});
-    }
+    state.notifications.forEach(n => { if (n.unread && n.ref_id === tid && ["message","voice","media"].includes(n.n_type)) { n.unread = false; changed = true; } });
+    if (changed) { renderHeaderAuth(); updateBottomNavBadges(); sb.from("messages").update({ read_at:nowIso }).eq("conversation_id", tid).eq("recipient_id", uid).is("read_at", null).then(()=>{}); sb.from("notifications").update({ unread:false }).eq("user_id", uid).eq("ref_id", tid).eq("unread", true).then(()=>{}); }
   }
+  function markNotifReadInMemoryAndDb(n) { if (!n || !n.unread) return; n.unread = false; renderHeaderAuth(); updateBottomNavBadges(); sb.from("notifications").update({ unread:false }).eq("id", n.id).then(()=>{}); }
+  const hasMessagedMember = pid => { if (!state.user || !pid) return null; const tid = C.buildThreadId(state.user.id, pid), msgs = state.messagesByThread[tid] || []; return msgs.some(m => m.sender_id === state.user.id) ? tid : null; };
+  const renderMeetingDetails = (loc, dt) => { const l = (loc||"").trim(), d = (dt||"").trim(); return (!l && !d) ? "" : `<div class="meeting-details-box">${l?`<span><strong>Location:</strong> ${escapeHtml(l)}</span>`:""}${d?`<span><strong>Time:</strong> ${escapeHtml(d)}</span>`:""}</div>`; };
 
-  function markNotifReadInMemoryAndDb(n) {
-    if (!n || !n.unread) return;
-    n.unread = false;
-    renderHeaderAuth(); updateBottomNavBadges();
-    sb.from("notifications").update({ unread:false }).eq("id", n.id).then(() => {});
-  }
-
-  /* INFO PAGES & NAVIGATION */
+  /* INFO & NAVIGATION */
   function renderInfoPage(slug) {
     const b = $("infoPageContent");
     if (slug === "about") b.innerHTML = `<span class="section-tag">About Nia Connect</span><h1>Today Could Be Anything.</h1><p class="info-lead">Nia Connect lets adults 18+ across Nairobi hook up, hang out, or fall in love privately—without forced public face photos.</p><button type="button" class="btn-primary" id="infoGoMeet">Get Started &rarr;</button>`;
     else if (slug === "how") b.innerHTML = `<span class="section-tag">How It Works</span><h1>Token &amp; Safety Rules</h1><p class="info-lead">Verified Women chat &amp; share 100% free (+5 Paid Tokens bonus). Men start with 4 Free Text Tokens (2 free chats), unlock chats for 2 tokens, and unlock photos (5) / videos (10) with Paid Tokens.</p><button type="button" class="btn-primary" id="infoGoMeet">Get Started &rarr;</button>`;
     else if (slug === "terms") b.innerHTML = `<span class="section-tag">Terms &amp; Conditions</span><h1>Terms of Use</h1><p class="info-lead">Strictly 18+. Commercial solicitation, harassment, scams, and illegal activity are strictly prohibited.</p><button type="button" class="btn-primary" id="infoGoMeet">Agree &amp; Continue</button>`;
-    else if (slug === "safety") b.innerHTML = `<span class="section-tag">Privacy Policy</span><h1>Privacy &amp; Safety</h1><p class="info-lead">Exact coordinates stay private on our server. Public walls block phone numbers, handles, links, and solicitation keywords. Live verification selfies are deleted after approval.</p><button type="button" class="btn-primary" id="infoGoMeet">Return to Meet &amp; Date</button>`;
+    else if (slug === "safety") b.innerHTML = `<span class="section-tag">Privacy Policy</span><h1>Privacy &amp; Safety</h1><p class="info-lead">Exact coordinates stay private on our server. Public walls block phone numbers, handles, links, and solicitation keywords. Verification clips delete automatically after approval.</p><button type="button" class="btn-primary" id="infoGoMeet">Return to Meet &amp; Date</button>`;
     else { b.innerHTML = `<span class="section-tag">Contact Us</span><h1>Reach Nia Connect</h1><form class="modal-form" id="contactUsForm"><div class="two-col"><div class="field-group"><label class="field-label" for="cName">Name</label><input id="cName" class="text-input" required/></div><div class="field-group"><label class="field-label" for="cEmail">Email</label><input id="cEmail" type="email" class="text-input" required/></div></div><div class="field-group"><label class="field-label" for="cMsg">Message</label><textarea id="cMsg" class="textarea-input" rows="4" required></textarea></div><div><button type="submit" class="btn-primary">Send Message</button></div></form>`; $("contactUsForm").addEventListener("submit", async e => { e.preventDefault(); await sb.from("contact_messages").insert({ name:$("cName").value.trim(), email:$("cEmail").value.trim(), message:$("cMsg").value.trim() }); e.target.reset(); showToast("Message sent."); }); }
     if ($("infoGoMeet")) $("infoGoMeet").addEventListener("click", () => navigateTo("meet"));
   }
 
-  function syncDefaultCounties() { ["mingleNewCounty","waveCountySelect","nearManualCounty","regCounty","profCounty","introCountyFilter","mingleFilterCounty"].forEach(id => { if ($(id)) $(id).value = "Nairobi"; }); }
+  function syncDefaultCounties() { ["mingleNewCounty","waveCountySelect","regCounty","profCounty","introCountyFilter","mingleFilterCounty"].forEach(id => { if ($(id)) $(id).value = "Nairobi"; }); }
   function pushAppHistory(replace = false) { let hash = `#${state.currentPage}`; if (state.currentPage === "meet") hash = `#${state.meetTab}`; else if (state.currentPage === "mingle") hash = state.activeMingleId ? `#mingle=${state.activeMingleId}` : "#mingle"; try { if (replace) history.replaceState({ page:state.currentPage }, "", hash); else if (location.hash !== hash) history.pushState({ page:state.currentPage }, "", hash); } catch {} }
   window.addEventListener("popstate", () => { if (document.querySelector(".modal-backdrop.is-open")) { closeAllModals(); return; } const h = location.hash || "#home"; if (h.startsWith("#mingle=")) { state.activeMingleId = h.replace("#mingle=",""); navigateTo("mingle", null, true); } else if (h === "#mingle") { state.activeMingleId = null; navigateTo("mingle", null, true); } else if (["#intros","#nearby","#wave"].includes(h)) { state.meetTab = h.slice(1); navigateTo("meet", null, true); } else if (h === "#dashboard" && state.user) { state.mobileChatOpen = false; navigateTo("dashboard", null, true); } else if (h === "#admin" && state.user?.is_admin) navigateTo("admin", null, true); else navigateTo("home", null, true); });
 
   function updateBottomNavBadges() {
-    const showNav = ["meet","mingle","dashboard"].includes(state.currentPage);
-    $("mobileBottomNav").hidden = !showNav; $("mobileBottomNav").classList.remove("is-hidden-scroll");
+    const showNav = ["meet","mingle","dashboard"].includes(state.currentPage); $("mobileBottomNav").hidden = !showNav; $("mobileBottomNav").classList.remove("is-hidden-scroll");
     const { msgs, likes } = getUnreadCounts();
-    $("bottomInboxBadge").hidden = msgs === 0; $("bottomInboxBadge").textContent = msgs;
-    $("bottomLikesBadge").hidden = likes === 0; $("bottomLikesBadge").textContent = likes;
+    $("bottomInboxBadge").hidden = msgs === 0; $("bottomInboxBadge").textContent = msgs; $("bottomLikesBadge").hidden = likes === 0; $("bottomLikesBadge").textContent = likes;
     document.querySelectorAll("[data-bottom-nav]").forEach(b => { const k = b.getAttribute("data-bottom-nav"); b.classList.toggle("is-active", (k==="discover"&&state.currentPage==="meet")||(k==="inbox"&&state.currentPage==="dashboard"&&!state.dashMobileMenu&&state.activeDashTab==="inbox")||(k==="likes"&&state.currentPage==="dashboard"&&!state.dashMobileMenu&&state.activeDashTab==="likesfavs")||(k==="profile"&&state.currentPage==="dashboard"&&state.dashMobileMenu)); });
   }
-  document.querySelectorAll("[data-bottom-nav]").forEach(b => b.addEventListener("click", async () => {
+  document.querySelectorAll("[data-bottom-nav]").forEach(b => b.addEventListener("click", () => {
     const k = b.getAttribute("data-bottom-nav"); if (k === "discover") { navigateTo("meet"); return; }
     if (!state.user) { state.pendingAction = { type:"open_dashboard" }; openSignInModal("Sign in to continue."); return; }
     if (k === "inbox") { state.activeDashTab = "inbox"; state.dashMobileMenu = false; state.mobileChatOpen = false; navigateTo("dashboard"); }
-    else if (k === "likes") {
-      state.activeDashTab = "likesfavs"; state.dashMobileMenu = false;
-      state.notifications.forEach(n => { if (n.n_type === "like") n.unread = false; });
-      updateBottomNavBadges(); renderHeaderAuth();
-      sb.from("notifications").update({ unread:false }).eq("user_id", state.user.id).eq("n_type", "like").then(() => {});
-      navigateTo("dashboard");
-    } else { state.dashMobileMenu = true; navigateTo("dashboard"); }
+    else if (k === "likes") { state.activeDashTab = "likesfavs"; state.dashMobileMenu = false; state.notifications.forEach(n => { if (n.n_type==="like") n.unread=false; }); sb.from("notifications").update({ unread:false }).eq("user_id", state.user.id).eq("n_type", "like").then(()=>{}); navigateTo("dashboard"); }
+    else { state.dashMobileMenu = true; navigateTo("dashboard"); }
   }));
 
-  function navigateTo(page, slug = null, fromHistory = false) {
+  async function navigateTo(page, slug = null, fromHistory = false) {
     if (page === "dashboard" && !state.user) { state.pendingAction = { type:"open_dashboard" }; openSignInModal("Sign in to open Profile."); return; }
     if (page === "admin" && (!state.user || !state.user.is_admin)) { showToast("Admin only."); return; }
     if (page === "info" && state.currentPage !== "info") state.lastPageBeforeInfo = state.currentPage || "home";
@@ -87,11 +65,10 @@
     if (page === "info" && slug) renderInfoPage(slug);
     renderHeaderAuth(); updateBottomNavBadges();
     if (page === "meet") { syncDefaultCounties(); switchMeetTab(state.meetTab, true); renderMoodArea(); renderSections(); }
-    if (page === "mingle") { syncDefaultCounties(); renderMingle(); }
+    if (page === "mingle") { syncDefaultCounties(); renderMingle(); await loadMingleData(); if (state.currentPage==="mingle") renderMingle(); }
     if (page === "dashboard") renderDashboard();
     if (page === "admin") loadAndRenderAdmin();
-    if (!fromHistory) pushAppHistory();
-    window.scrollTo({ top:0, behavior:"smooth" });
+    if (!fromHistory) pushAppHistory(); window.scrollTo({ top:0, behavior:"smooth" });
   }
   document.querySelectorAll("[data-nav]").forEach(el => el.addEventListener("click", e => { e.preventDefault(); navigateTo(el.getAttribute("data-nav")); }));
   document.querySelectorAll("[data-info-page]").forEach(el => el.addEventListener("click", e => { e.preventDefault(); navigateTo("info", el.getAttribute("data-info-page")); }));
@@ -99,13 +76,13 @@
   document.addEventListener("click", e => { if (!e.target.closest(".app-menu-wrap")) document.querySelectorAll(".app-drawer").forEach(d => d.classList.remove("is-open")); });
   $("heroVibeJumpBtn").addEventListener("click", () => navigateTo("meet"));
   $("homeShareBtn").addEventListener("click", () => shareSiteOrLink("Nia Connect", "Today Could Be Anything. Join Nia Connect (18+).", location.href.split("#")[0]));
-  $("homeHeroImg").addEventListener("error", function () { this.src = "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='400'%3E%3Crect width='600' height='400' fill='%236d1d4b'/%3E%3C/svg%3E"; });
+  $("homeHeroImg").addEventListener("error", function () { this.src = "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='400'%3E%3Crect width='600' height='400' fill='%237b1d5a'/%3E%3C/svg%3E"; });
   $("closeInstallBannerBtn").addEventListener("click", () => { $("dashInstallBanner").hidden = true; });
+  $("dashInstallAppBtn").addEventListener("click", handleInstallAppClick);
 
   function renderAppHeaderNav(el, mode) {
-    if (!el) return;
-    const { notifs } = getUnreadCounts(), loggedIn = Boolean(state.user);
-    const walletBtn = loggedIn ? `<button type="button" class="token-wallet-pill" data-wt>&#128172;${state.user.free_text_tokens||0} &middot; &#129689;${state.user.paid_tokens||0} <span class="topup-plus">+</span></button>` : "";
+    if (!el) return; const { notifs } = getUnreadCounts(), loggedIn = Boolean(state.user);
+    const walletBtn = loggedIn ? `<button type="button" class="token-wallet-pill" data-wt>&#128172;${state.user.free_text_tokens||0}&middot;&#129689;${state.user.paid_tokens||0} <span class="topup-plus">+</span></button>` : "";
     el.innerHTML = `${mode!=="home"?`<button type="button" class="nav-chip-btn" data-gh>Home</button>`:""}<button type="button" class="header-mingle-pill${mode==="mingle"?" is-active":""}" data-gmg>Mingle</button>${walletBtn}${loggedIn?`<button type="button" class="header-bell-btn" data-gn>&#128276;${notifs>0?`<span class="header-bell-badge">${notifs}</span>`:""}</button><button type="button" class="header-user-chip" data-gd>${escapeHtml(state.user.name)}</button>`:`<button type="button" class="auth-link-btn" data-si>Sign In</button><button type="button" class="auth-join-btn" data-jn>Join</button>`}<div class="app-menu-wrap" style="position:relative;"><button type="button" class="menu-toggle" data-mt>&#9776;</button><nav class="nav-drawer app-drawer" data-dr><ul class="nav-list"><li><a href="#home" class="nav-link" data-gh2>Home</a></li><li><a href="#meet" class="nav-link" data-gmeet>Meet &amp; Date</a></li><li><a href="#mingle" class="nav-link" data-gmg2>Mingle &amp; Discuss</a></li><li class="nav-divider"></li><li><a href="#about" class="nav-link" data-ip="about">About Us</a></li><li><a href="#how" class="nav-link" data-ip="how">How It Works</a></li><li><a href="#terms" class="nav-link" data-ip="terms">Terms</a></li><li><a href="#safety" class="nav-link" data-ip="safety">Privacy Policy</a></li><li><a href="#contact" class="nav-link" data-ip="contact">Contact Us</a></li><li><button type="button" class="nav-link" data-inst style="color:var(--plum-main);">&#128242; Install App</button></li>${loggedIn&&state.user.is_admin?`<li><button type="button" class="nav-link" data-adm style="color:#8c5a00;">&#128737; Admin Queue</button></li>`:""}${loggedIn?`<li class="nav-divider"></li><li><button type="button" class="nav-link" data-so style="color:#a93226;">Sign Out</button></li>`:""}</ul></nav></div>`;
     const mt = el.querySelector("[data-mt]"), dr = el.querySelector("[data-dr]");
     mt.addEventListener("click", e => { e.stopPropagation(); const was = dr.classList.contains("is-open"); document.querySelectorAll(".app-drawer").forEach(d => d.classList.remove("is-open")); if (!was) dr.classList.add("is-open"); });
@@ -121,19 +98,18 @@
   function renderHeaderAuth() { renderAppHeaderNav($("authNavHome"), "home"); renderAppHeaderNav($("authNavMeet"), "meet"); renderAppHeaderNav($("authNavMingle"), "mingle"); renderAppHeaderNav($("authNavDash"), "dash"); }
 
   function populateLocationsUI() {
-    ["introCountyFilter","mingleFilterCounty","mingleNewCounty","waveCountySelect","nearManualCounty","regCounty","profCounty"].forEach(id => { if ($(id)) $(id).innerHTML = `<option value="Nairobi" selected>Nairobi County</option>`; });
+    ["introCountyFilter","mingleFilterCounty","mingleNewCounty","waveCountySelect","regCounty","profCounty"].forEach(id => { if ($(id)) $(id).innerHTML = `<option value="Nairobi" selected>Nairobi County</option>`; });
     const html = G.getAreasForCounty("Nairobi").map(a => `<option value="${escapeHtml(a)}"></option>`).join("");
     ["introAreaSuggestions","nearManualAreaSuggestions","waveAreaSuggestions","regAreaSuggestions","profAreaSuggestions"].forEach(id => { if ($(id)) $(id).innerHTML = html; });
     if ($("meetingDateTimeInput")) $("meetingDateTimeInput").min = C.localNowIso();
     syncDefaultCounties();
   }
 
-  /* MEET & DATE TABS + MOOD COMPOSER */
+  /* MEET TABS + MOOD COMPOSER */
   async function switchMeetTab(t, f = false) {
-    state.meetTab = t;
-    document.querySelectorAll("[data-meet-tab]").forEach(b => b.classList.toggle("is-active", b.getAttribute("data-meet-tab") === t));
+    state.meetTab = t; document.querySelectorAll("[data-meet-tab]").forEach(b => b.classList.toggle("is-active", b.getAttribute("data-meet-tab") === t));
     $("meetTabIntros").hidden = t !== "intros"; $("meetTabNearby").hidden = t !== "nearby"; $("meetTabWave").hidden = t !== "wave";
-    if (t === "nearby") { await loadNearbyMembersRpc(); renderNearbyResults(); }
+    if (t === "nearby") { renderNearbyResults(); await loadNearbyMembersRpc(); if (state.meetTab==="nearby") renderNearbyResults(); }
     if (t === "wave") renderWaveSection();
     if (!f && state.currentPage === "meet") pushAppHistory();
   }
@@ -143,19 +119,21 @@
   $("boostMyIntroBtn").addEventListener("click", async () => { const { data, error } = await sb.rpc("boost_my_profile"); if (error || !data?.ok) { if (data?.need_topup) openMpesaTopUpModal(); showToast(data?.error || error?.message); return; } await Promise.all([loadPrivateUserData(), loadPublicData()]); renderHeaderAuth(); renderSections(); showToast("Boosted for 24h!"); });
   $("cancelMoodSelectionBtn").addEventListener("click", () => { state.selectedTemplateId = null; state.composerOpen = false; renderMoodArea(); });
   $("editSelectionBtn").addEventListener("click", () => $("moodGrid").scrollIntoView({ behavior:"smooth" }));
-  $("clearMeetingDateTimeBtn").addEventListener("click", () => { $("meetingDateTimeInput").value = ""; $("clearMeetingDateTimeBtn").hidden = true; });
-  $("meetingDateTimeInput").addEventListener("input", () => { $("clearMeetingDateTimeBtn").hidden = !$("meetingDateTimeInput").value; });
+  $("clearMeetingDateTimeBtn").addEventListener("click", () => { $("meetingDateTimeInput").value = ""; $("clearMeetingDateTimeBtn").hidden = true; renderMoodArea(); });
+  $("meetingLocationInput").addEventListener("input", () => { state.meetingLocation = $("meetingLocationInput").value; if (state.selectedTemplateId) renderMoodArea(); });
+  $("meetingDateTimeInput").addEventListener("input", () => { state.meetingDateTime = $("meetingDateTimeInput").value; $("clearMeetingDateTimeBtn").hidden = !state.meetingDateTime; if (state.selectedTemplateId) renderMoodArea(); });
 
   function renderMoodArea() {
     const ex = getMyExistingIntro();
-    if (state.user && ex && !state.isEditingMyIntro) { $("toggleMoodComposerBtn").hidden = true; $("cancelEditIntroBtn").hidden = true; $("myExistingStoryCard").hidden = false; $("moodComposerBody").hidden = true; $("myStoryPreviewText").textContent = ex.text; const isExp = ex.expires_at && Date.now() > new Date(ex.expires_at).getTime(); $("myStoryStatusPill").textContent = isExp ? "Expired" : (ex.paused ? "Paused" : "Live"); return; }
+    if (state.user && ex && !state.isEditingMyIntro) { $("toggleMoodComposerBtn").hidden = true; $("cancelEditIntroBtn").hidden = true; $("myExistingStoryCard").hidden = false; $("moodComposerBody").hidden = true; $("myStoryPreviewText").textContent = ex.text; $("myStoryMeetingDetails").innerHTML = renderMeetingDetails(ex.meeting_location, ex.meeting_datetime); const isExp = ex.expires_at && Date.now() > new Date(ex.expires_at).getTime(); $("myStoryStatusPill").textContent = isExp ? "Expired" : (ex.paused ? "Paused" : "Live"); return; }
     $("myExistingStoryCard").hidden = true; $("toggleMoodComposerBtn").hidden = state.isEditingMyIntro; $("toggleMoodComposerBtn").textContent = state.composerOpen ? "Close" : "+ Post Vibe"; $("cancelEditIntroBtn").hidden = !state.isEditingMyIntro; $("moodComposerBody").hidden = !(state.isEditingMyIntro || state.composerOpen);
-    if (!$("moodComposerBody").hidden) { $("moodGrid").innerHTML = ""; MOOD_TEMPLATES.forEach(tpl => { const sel = state.selectedTemplateId === tpl.id, b = document.createElement("button"); b.type = "button"; b.className = `mood-card${tpl.isCustom?" mood-card--custom":""}${sel?" is-selected":""}`; b.innerHTML = `<div class="mood-card-top"><span class="mood-tag">${escapeHtml(tpl.tag)}</span><span class="mood-badge">${sel?"Selected":"Choose"}</span></div><div class="mood-card-text">${escapeHtml(tpl.text)}</div>`; b.addEventListener("click", () => { state.selectedTemplateId = tpl.id; renderMoodArea(); }); $("moodGrid").appendChild(b); }); $("moodFollowup").hidden = !state.selectedTemplateId; if (state.selectedTemplateId) { const sel = MOOD_TEMPLATES.find(t => t.id === state.selectedTemplateId); $("customMessagePanel").hidden = !sel.isCustom; $("previewPublicCard").innerHTML = `<p class="intro-text">${escapeHtml(sel.isCustom?(state.customMessage||"..."):sel.text)}</p>`; } }
+    if (!$("moodComposerBody").hidden) { $("moodGrid").innerHTML = ""; MOOD_TEMPLATES.forEach(tpl => { const sel = state.selectedTemplateId === tpl.id, b = document.createElement("button"); b.type = "button"; b.className = `mood-card${tpl.isCustom?" mood-card--custom":""}${sel?" is-selected":""}`; b.innerHTML = `<div class="mood-card-top"><span class="mood-tag">${escapeHtml(tpl.tag)}</span><span class="mood-badge">${sel?"Selected":"Choose"}</span></div><div class="mood-card-text">${escapeHtml(tpl.text)}</div>`; b.addEventListener("click", () => { state.selectedTemplateId = tpl.id; renderMoodArea(); }); $("moodGrid").appendChild(b); }); $("moodFollowup").hidden = !state.selectedTemplateId; if (state.selectedTemplateId) { const sel = MOOD_TEMPLATES.find(t => t.id === state.selectedTemplateId); $("customMessagePanel").hidden = !sel.isCustom; $("previewPublicCard").innerHTML = `<p class="intro-text">${escapeHtml(sel.isCustom?(state.customMessage||"..."):sel.text)}</p>${renderMeetingDetails($("meetingLocationInput").value, $("meetingDateTimeInput").value)}`; } }
   }
-  $("editExistingStoryBtn").addEventListener("click", () => { state.isEditingMyIntro = true; state.composerOpen = true; state.introOpenedAt = Date.now(); const a = Math.floor(Math.random()*5)+2, b = Math.floor(Math.random()*5)+2; state.introMathAns = a + b; $("introMathPrompt").textContent = `Quick check: ${a} + ${b} = ?`; const ex = getMyExistingIntro(); state.selectedTemplateId = ex.template_id || "custom"; if (state.selectedTemplateId==="custom") state.customMessage = ex.text; renderMoodArea(); });
+  $("editExistingStoryBtn").addEventListener("click", () => { state.isEditingMyIntro = true; state.composerOpen = true; state.introOpenedAt = Date.now(); const a = Math.floor(Math.random()*5)+2, b = Math.floor(Math.random()*5)+2; state.introMathAns = a + b; $("introMathPrompt").textContent = `Quick check: ${a} + ${b} = ?`; const ex = getMyExistingIntro(); state.selectedTemplateId = ex.template_id || "custom"; if (state.selectedTemplateId==="custom") state.customMessage = ex.text; $("meetingLocationInput").value = ex.meeting_location||""; $("meetingDateTimeInput").value = ex.meeting_datetime||""; renderMoodArea(); });
   $("manageStoryInDashBtn").addEventListener("click", () => { state.activeDashTab = "myintros"; state.dashMobileMenu = false; navigateTo("dashboard"); });
   $("cancelEditIntroBtn").addEventListener("click", () => { state.isEditingMyIntro = false; state.composerOpen = false; renderMoodArea(); });
-  $("customMessageInput").addEventListener("input", () => { state.customMessage = $("customMessageInput").value; $("customCharCount").textContent = `${state.customMessage.length} / 600`; if (state.selectedTemplateId==="custom") $("previewPublicCard").innerHTML = `<p class="intro-text">${escapeHtml(state.customMessage||"...")}</p>`; });
+  $("customMessageInput").addEventListener("input", () => { state.customMessage = $("customMessageInput").value; $("customCharCount").textContent = `${state.customMessage.length} / 600`; if (state.selectedTemplateId==="custom") $("previewPublicCard").innerHTML = `<p class="intro-text">${escapeHtml(state.customMessage||"...")}</p>${renderMeetingDetails($("meetingLocationInput").value, $("meetingDateTimeInput").value)}`; });
+
   $("publishIntroBtn").addEventListener("click", async () => {
     if ($("introWebsiteUrl").value.trim()) return;
     if (Date.now() - state.introOpenedAt < 3000) { showToast("Please wait 3 seconds."); return; }
@@ -165,7 +143,8 @@
     if (sel.isCustom && (msg.length < 15 || G.containsBlockedContactInfo(msg))) { showToast("Write 15+ chars with no phone numbers, handles, URLs, or solicitation keywords."); return; }
     if (!state.user) { openSignInModal("Sign in to publish."); return; }
     const dur = $("introDurationSelect").value, exp = new Date(Date.now() + (dur==="24h"?864e5:2592e5)).toISOString();
-    await sb.from("introductions").upsert({ user_id:state.user.id, text:msg, template_id:sel.id, meeting_location:$("meetingLocationInput").value.trim(), meeting_datetime:$("meetingDateTimeInput").value, duration:dur, expires_at:exp, published_at:new Date().toISOString(), paused:false }, { onConflict:"user_id" });
+    const { error } = await sb.from("introductions").upsert({ user_id:state.user.id, text:msg, template_id:sel.id, meeting_location:$("meetingLocationInput").value.trim(), meeting_datetime:$("meetingDateTimeInput").value, duration:dur, expires_at:exp, published_at:new Date().toISOString(), paused:false }, { onConflict:"user_id" });
+    if (error) { showToast("Could not publish: " + error.message); return; }
     state.isEditingMyIntro = false; state.composerOpen = false; state.selectedTemplateId = null; await loadPublicData(); renderMoodArea(); renderSections(); showToast("Published!");
   });
 
@@ -177,16 +156,20 @@
     const uid = item.user_id || item.id, acc = getMember(uid) || item, text = item.text || item.intro_text || "Available nearby.";
     const exp = state.expandedTextIds.has(uid), trunc = text.length > 140, disp = (exp || !trunc) ? text : text.slice(0,136) + "...";
     const liked = state.user && state.myLikesSent.includes(uid), faved = state.user && state.myFavourites.has(uid), replyOpen = state.user && state.activeReplyId === uid, online = isUserGenuinelyOnline(acc), boosted = acc.boosted_until && new Date(acc.boosted_until) > new Date();
-    const canWave = online && acc.allow_waves !== false && (!state.user || state.user.id !== uid);
+    const canWave = online && acc.allow_waves !== false && (!state.user || state.user.id !== uid), mTid = hasMessagedMember(uid);
+    const tid = state.user ? C.buildThreadId(state.user.id, uid) : "", exConv = tid ? state.conversations.find(c => c.id === tid) : null;
+    const isFreeReply = !state.user || state.user.gender === "female" || Boolean(exConv && exConv.unlocked_by_male);
+
     const card = document.createElement("article"); card.className = `intro-card${boosted?" is-boosted":""}`;
-    card.innerHTML = `<div class="intro-row-top"><div class="intro-profile-zone" data-act="prof"><div class="intro-avatar-circle" style="background:${avatarBg(acc.name)};">${escapeHtml(String(acc.name||"NC").slice(0,2).toUpperCase())}${online?`<span class="avatar-online-dot"></span>`:""}</div><div style="min-width:0;flex:1;"><div class="intro-title-line"><button type="button" class="intro-author-btn">${escapeHtml(acc.name)}, ${acc.age}</button>${getVerificationBadgeHtml(uid)}${boosted?`<span class="boost-pill">&#9889; Boosted</span>`:""}</div><div class="intro-time-line${online?"":" is-offline"}">${online?"🟢 Online now":formatLastSeen(acc.last_seen_at)}</div><div class="intro-location-line">${escapeHtml(G.formatAuthorLocation(acc))} ${distBadge}</div></div></div><button type="button" class="action-btn action-btn--reply" data-act="reply">Reply</button></div><p class="intro-text">${escapeHtml(disp)}</p>${trunc?`<button type="button" class="read-more-btn" data-act="rm">${exp?"Show Less":"View More"}</button>`:""}${item.published_at?`<div class="intro-posted-foot">Posted ${formatRelativeTime(item.published_at)}</div>`:""}<div class="intro-actions"><div class="actions-left"><button type="button" class="action-btn${liked?" is-liked":""}" data-act="like">${liked?"&#9829; Liked":"&#9825; Like"}</button><button type="button" class="action-btn" data-act="prof2">Profile &amp; Photos</button><button type="button" class="action-btn${faved?" is-faved":""}" data-act="fav">${faved?"&#9733; Saved":"&#9734; Save"}</button>${canWave?`<button type="button" class="action-btn" data-act="wave">&#128075; Wave</button>`:""}</div><button type="button" class="report-btn" data-act="rep">Report</button></div>${replyOpen?`<form class="reply-box" data-act="srep"><textarea class="textarea-input" rows="2" placeholder="Reply (2 Tokens for men, free for verified women)..." required>${escapeHtml(getDraft("reply:"+uid))}</textarea><div class="reply-box-actions"><button type="submit" class="btn-primary">Send (Unlock Chat)</button><button type="button" class="btn-ghost" data-act="crep">Cancel</button></div></form>`:""}`;
-    card.querySelector('[data-act="prof"]').addEventListener("click", () => openMemberProfileModal(acc));
+    card.innerHTML = `<div class="intro-row-top"><div class="intro-profile-zone" data-act="prof"><div class="intro-avatar-circle" style="background:${avatarBg(acc.name)};">${escapeHtml(String(acc.name||"NC").slice(0,2).toUpperCase())}${online?`<span class="avatar-online-dot"></span>`:""}</div><div style="min-width:0;flex:1;"><div class="intro-title-line"><button type="button" class="intro-author-btn">${escapeHtml(acc.name)}, ${acc.age}</button>${getVerificationBadgeHtml(uid)}${boosted?`<span class="boost-pill">&#9889; Boosted</span>`:""}</div><div class="intro-time-line${online?"":" is-offline"}">${online?"🟢 Online now":formatLastSeen(acc.last_seen_at)}</div><div class="intro-location-line">${escapeHtml(G.formatAuthorLocation(acc))} ${distBadge}</div>${mTid?`<button type="button" class="messaged-pill" data-act="go-msg">Messaged &#10003;</button>`:""}</div></div><button type="button" class="action-btn action-btn--reply" data-act="reply">Reply</button></div><p class="intro-text">${escapeHtml(disp)}</p>${trunc?`<button type="button" class="read-more-btn" data-act="rm">${exp?"Show Less":"View More"}</button>`:""}${renderMeetingDetails(item.meeting_location, item.meeting_datetime)}${item.published_at?`<div class="intro-posted-foot">Posted ${formatRelativeTime(item.published_at)}</div>`:""}<div class="intro-actions"><div class="actions-left"><button type="button" class="action-btn${liked?" is-liked":""}" data-act="like">${liked?"&#9829; Liked":"&#9825; Like"}</button><button type="button" class="action-btn" data-act="prof2">Profile &amp; Photos</button><button type="button" class="action-btn${faved?" is-faved":""}" data-act="fav">${faved?"&#9733; Saved":"&#9734; Save"}</button>${canWave?`<button type="button" class="action-btn" data-act="wave">&#128075; Wave</button>`:""}</div><button type="button" class="report-btn" data-act="rep">Report</button></div>${replyOpen?`<form class="reply-box" data-act="srep"><p class="field-hint" style="margin-bottom:4px;">${isFreeReply?"Message is free (0 tokens).":"Unlock chat: 2 Tokens (free afterward)."}</p><textarea class="textarea-input" rows="2" placeholder="Write a warm, respectful message..." required>${escapeHtml(getDraft("reply:"+uid))}</textarea><div class="reply-box-actions"><button type="submit" class="btn-primary">${isFreeReply?"Send Message":"Unlock & Send (2 Tokens)"}</button><button type="button" class="btn-ghost" data-act="crep">Cancel</button></div></form>`:""}`;
+    card.querySelector('[data-act="prof"]').addEventListener("click", e => { if (!e.target.closest('[data-act="go-msg"]')) openMemberProfileModal(acc); });
     card.querySelector('[data-act="prof2"]').addEventListener("click", () => openMemberProfileModal(acc));
+    if (card.querySelector('[data-act="go-msg"]')) card.querySelector('[data-act="go-msg"]').addEventListener("click", e => { e.stopPropagation(); state.activeThreadId = mTid; state.dashMobileMenu = false; state.mobileChatOpen = true; state.activeDashTab = "inbox"; navigateTo("dashboard"); });
     if (card.querySelector('[data-act="rm"]')) card.querySelector('[data-act="rm"]').addEventListener("click", () => { exp?state.expandedTextIds.delete(uid):state.expandedTextIds.add(uid); renderSections(); renderNearbyResults(); });
-    card.querySelector('[data-act="like"]').addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } if (state.myLikesSent.includes(uid)) await sb.from("likes").delete().eq("liker_id", state.user.id).eq("liked_id", uid); else { await sb.from("likes").upsert({ liker_id:state.user.id, liked_id:uid }); await addNotification(uid, { type:"like", category:"likes", refId:state.user.id, text:`❤️ ${state.user.name} liked your introduction.`, targetTab:"likesfavs" }); } await loadPrivateUserData(); renderSections(); });
+    card.querySelector('[data-act="like"]').addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } if (state.myLikesSent.includes(uid)) await sb.from("likes").delete().eq("liker_id", state.user.id).eq("liked_id", uid); else { await sb.from("likes").upsert({ liker_id:state.user.id, liked_id:uid }); await addNotification(uid, { type:"like", category:"likes", refId:state.user.id, text:`❤️ ${state.user.name} liked you.`, targetTab:"likesfavs" }); } await loadPrivateUserData(); renderSections(); });
     card.querySelector('[data-act="fav"]').addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } state.myFavourites.has(uid) ? await sb.from("favourites").delete().eq("user_id", state.user.id).eq("target_id", uid) : await sb.from("favourites").upsert({ user_id:state.user.id, target_id:uid }); await loadPrivateUserData(); renderSections(); });
     if (card.querySelector('[data-act="wave"]')) card.querySelector('[data-act="wave"]').addEventListener("click", () => sendDirectWave(acc));
-    card.querySelector('[data-act="reply"]').addEventListener("click", async () => { if (!state.user) { openSignInModal("Sign in to reply."); return; } const { count } = await sb.from("conversations").select("id", { count:"exact", head:true }).or(`user_a.eq.${uid},user_b.eq.${uid}`).eq("unlocked_by_male", false); if ((count || 0) >= 15) { showToast("Reached 15-reply pending cap."); return; } state.activeReplyId = state.activeReplyId === uid ? null : uid; renderSections(); renderNearbyResults(); });
+    card.querySelector('[data-act="reply"]').addEventListener("click", async () => { if (!state.user) { openSignInModal("Sign in to reply."); return; } const chk = await canInitiateWith(uid); if (!chk.ok) { showToast(chk.reason); return; } const { count } = await sb.from("conversations").select("id", { count:"exact", head:true }).or(`user_a.eq.${uid},user_b.eq.${uid}`).eq("unlocked_by_male", false); if ((count || 0) >= 15) { showToast("Reached 15-reply pending cap."); return; } state.activeReplyId = state.activeReplyId === uid ? null : uid; renderSections(); renderNearbyResults(); });
     card.querySelector('[data-act="rep"]').addEventListener("click", () => openReportModal("introduction", uid, acc.name));
     const rf = card.querySelector('[data-act="srep"]'); if (rf) { const ta = rf.querySelector("textarea"); ta.addEventListener("input", () => setDraft("reply:"+uid, ta.value)); rf.querySelector('[data-act="crep"]').addEventListener("click", () => { state.activeReplyId = null; renderSections(); }); rf.addEventListener("submit", async e => { e.preventDefault(); const res = await sendPrivateMessage({ recipientId:uid, text:ta.value.trim() }); if (!res.ok) { showToast(res.error); return; } state.activeReplyId = null; renderSections(); showToast("Message sent!"); }); }
     return card;
@@ -194,19 +177,24 @@
 
   function renderSections() {
     const active = state.introductions.filter(i => !i.paused && !i.paused_all && !i.on_break && (!i.expires_at || Date.now() < new Date(i.expires_at).getTime()) && !state.myBlocks.has(i.user_id) && !isHiddenFromViewer(i));
-    $("guestGenderBar").hidden = Boolean(state.user); $("introOnlineOnlyBtn").classList.toggle("is-active", state.introOnlineOnly);
+    $("feedVisibilityBar").hidden = !state.user; $("guestGenderBar").hidden = Boolean(state.user);
+    $("visOppositeBtn").classList.toggle("is-active", state.feedVisibility === "opposite"); $("visEveryoneBtn").classList.toggle("is-active", state.feedVisibility === "everyone");
+    $("introOnlineOnlyBtn").classList.toggle("is-active", state.introOnlineOnly);
     document.querySelectorAll("[data-vibe-chip]").forEach(b => b.classList.toggle("is-active", b.getAttribute("data-vibe-chip") === state.vibeChip));
     document.querySelectorAll("[data-guest-gender]").forEach(b => b.classList.toggle("is-active", b.getAttribute("data-guest-gender") === state.guestGender));
     const hasFilter = Boolean(state.introFilter.kw || state.introFilter.age !== "any" || state.introFilter.area);
     $("introActiveFilterBar").hidden = !hasFilter; $("introActiveFilterSummary").textContent = hasFilter ? `Filtering: ${[state.introFilter.kw, state.introFilter.age!=="any"?state.introFilter.age:"", state.introFilter.area].filter(Boolean).join(" · ")}` : "";
     [["male",$("menSection"),$("menList"),$("menCount"),$("menLoadMoreWrap"),$("menLoadMoreBtn")],["female",$("womenSection"),$("womenList"),$("womenCount"),$("womenLoadMoreWrap"),$("womenLoadMoreBtn")]].forEach(([g, sec, listEl, cntEl, lmW, lmB]) => {
-      if (state.user) sec.hidden = state.user.gender === g; else sec.hidden = state.guestGender !== "all" && state.guestGender !== g;
+      if (state.user) sec.hidden = (state.feedVisibility === "opposite") && (state.user.gender === g);
+      else sec.hidden = state.guestGender !== "all" && state.guestGender !== g;
       if (sec.hidden) return;
       const items = active.filter(i => i.gender === g && matchesUnified(i)), vis = items.slice(0, state.limits[g]);
       cntEl.textContent = items.length; listEl.innerHTML = !items.length ? `<div class="section-empty-box"><p>No ${g==="male"?"men's":"women's"} introductions yet.</p></div>` : "";
       vis.forEach(i => listEl.appendChild(renderIntroCard(i))); const rem = items.length - vis.length; lmW.hidden = rem <= 0; if (rem > 0) lmB.textContent = `Show More (${rem})`;
     });
   }
+  $("visOppositeBtn").addEventListener("click", () => { state.feedVisibility = "opposite"; renderSections(); });
+  $("visEveryoneBtn").addEventListener("click", () => { state.feedVisibility = "everyone"; renderSections(); });
   const resetIntroF = () => { state.introFilter = { kw:"", age:"any", county:"Nairobi", area:"" }; $("introKeywordFilter").value = ""; $("introAgeFilter").value = "any"; $("introAreaFilter").value = ""; renderSections(); };
   $("toggleIntroFiltersBtn").addEventListener("click", () => { $("introFilterPanel").hidden = !$("introFilterPanel").hidden; });
   $("introFilterForm").addEventListener("submit", e => { e.preventDefault(); state.introFilter = { kw:$("introKeywordFilter").value.trim(), age:$("introAgeFilter").value, county:"Nairobi", area:$("introAreaFilter").value.trim() }; renderSections(); });
@@ -216,35 +204,38 @@
   document.querySelectorAll("[data-guest-gender]").forEach(b => b.addEventListener("click", () => { state.guestGender = b.getAttribute("data-guest-gender"); renderSections(); }));
   $("menLoadMoreBtn").addEventListener("click", () => { state.limits.male += 10; renderSections(); }); $("womenLoadMoreBtn").addEventListener("click", () => { state.limits.female += 10; renderSections(); });
 
-  /* PEOPLE NEAR YOU */
+  /* PEOPLE NEAR YOU (SUPPORTS AREA SEARCH EVEN FOR FURTHER AWAY + ONLINE & CLOSEST FIRST) */
   function renderNearbyResults() {
     const listEl = $("nearResultsList"), photoGrid = $("nearPhotoGrid"), tg = state.user ? (state.user.gender==="male"?"female":"male") : state.nearGuestGender;
-    $("nearGuestGenderBar").hidden = Boolean(state.user); $("nearQuickClearBtn").hidden = state.nearDiscovery.mode === "none";
+    $("nearGuestGenderBar").hidden = Boolean(state.user); $("nearQuickClearBtn").hidden = !state.nearDiscovery.manualArea && state.nearDiscovery.mode === "none";
     document.querySelectorAll("[data-near-guest-gender]").forEach(b => b.classList.toggle("is-active", b.getAttribute("data-near-guest-gender") === state.nearGuestGender));
-    const filtered = state.nearbyMembers.filter(m => (tg==="all" || m.gender === tg) && matchesAge(m.age, state.nearFilters.age) && (!state.nearFilters.onlineOnly || isUserGenuinelyOnline(m)));
+    const aq = state.nearDiscovery.manualArea.trim().toLowerCase();
+    const filtered = state.nearbyMembers.filter(m => (tg==="all" || m.gender === tg) && matchesAge(m.age, state.nearFilters.age) && (!state.nearFilters.onlineOnly || isUserGenuinelyOnline(m)) && (!aq || String(m.area||"").toLowerCase().includes(aq)))
+      .sort((a,b) => (isUserGenuinelyOnline(b)?1:0) - (isUserGenuinelyOnline(a)?1:0) || (a.distance_km??9999) - (b.distance_km??9999));
+
     const photos = filtered.filter(m => m.profile_photo_path && m.profile_pic_visibility === "nearby"), visP = photos.slice(0, state.limits.nearPhotos);
-    $("nearPhotoCount").textContent = photos.length; photoGrid.innerHTML = !photos.length ? `<div class="section-empty-box" style="grid-column:1/-1;"><p>No nearby photo cards.</p></div>` : "";
+    $("nearPhotoCount").textContent = photos.length; photoGrid.innerHTML = !photos.length ? `<div class="section-empty-box" style="grid-column:1/-1;"><p>No nearby photo cards match. Try searching another Nairobi area or choosing Anywhere in Nairobi.</p></div>` : "";
     visP.forEach(item => { const c = document.createElement("div"); c.className = "badoo-card"; c.innerHTML = `<img src="${getPublicMediaUrl(item.profile_photo_path)}" class="badoo-card-img${!state.user?" is-blurred":""}"/><div class="badoo-overlay"><div class="badoo-name">${state.user?`${escapeHtml(item.name)}, ${item.age}`:`Member, ${item.age}`}</div><div class="badoo-meta">${item.distance_km!==null?G.formatDistanceLabel(item.distance_km):G.formatAuthorLocation(item)}</div>${(state.user&&item.intro_text)?`<div class="badoo-vibe-tag">${escapeHtml(item.intro_text)}</div>`:""}</div>`; c.addEventListener("click", () => state.user ? openMemberProfileModal(item) : openRegisterModal("Sign up free to view.")); photoGrid.appendChild(c); });
     $("nearPhotoLoadMoreWrap").hidden = (photos.length - visP.length) <= 0;
+
     const disc = filtered.filter(m => !m.profile_photo_path || m.profile_pic_visibility !== "nearby"), visD = disc.slice(0, state.limits.nearby);
-    $("nearCount").textContent = disc.length; listEl.innerHTML = !disc.length ? `<div class="section-empty-box"><p>No discreet nearby members.</p></div>` : "";
+    $("nearCount").textContent = disc.length; listEl.innerHTML = !disc.length ? `<div class="section-empty-box"><p>No discreet members match.</p></div>` : "";
     visD.forEach(item => listEl.appendChild(renderIntroCard(item, item.distance_km!==null?`<span class="dist-pill">${G.formatDistanceLabel(item.distance_km)}</span>`:"")));
     $("nearLoadMoreWrap").hidden = (disc.length - visD.length) <= 0;
   }
   $("nearPhotoLoadMoreBtn").addEventListener("click", () => { state.limits.nearPhotos += 8; renderNearbyResults(); });
   $("nearLoadMoreBtn").addEventListener("click", () => { state.limits.nearby += 10; renderNearbyResults(); });
-  $("requestGpsBtn").addEventListener("click", () => navigator.geolocation?.getCurrentPosition(async pos => { state.nearDiscovery = { mode:"gps", coords:{ lat:pos.coords.latitude, lng:pos.coords.longitude }, label:"Current Location", manualArea:"" }; if (state.user) await sb.rpc("upsert_my_location", { p_lat:pos.coords.latitude, p_lng:pos.coords.longitude }); $("nearActiveModeLabel").textContent = "📍 Location ON — showing closest first."; await loadNearbyMembersRpc(); renderNearbyResults(); }, () => showToast("Location denied.")));
-  $("toggleNearLocBtn").addEventListener("click", () => { $("nearManualForm").hidden = !$("nearManualForm").hidden; }); $("closeNearManualBtn").addEventListener("click", () => { $("nearManualForm").hidden = true; });
-  $("nearManualForm").addEventListener("submit", async e => { e.preventDefault(); const area = $("nearManualArea").value.trim(), geo = await G.geocodeDestination("Kenya","Nairobi",area); state.nearDiscovery = { mode:"manual", coords:geo, label:area||"Nairobi", manualArea:area }; $("nearManualForm").hidden = true; $("nearActiveModeLabel").textContent = `Showing: ${area || "Nairobi"}`; await loadNearbyMembersRpc(); renderNearbyResults(); });
-  $("nearQuickClearBtn").addEventListener("click", async () => { state.nearDiscovery = { mode:"none", coords:null, label:"", manualArea:"" }; await loadNearbyMembersRpc(); renderNearbyResults(); });
+  $("requestGpsBtn").addEventListener("click", () => navigator.geolocation?.getCurrentPosition(async pos => { state.nearDiscovery = { mode:"gps", coords:{ lat:pos.coords.latitude, lng:pos.coords.longitude }, label:"Current Location", manualArea:"" }; $("nearAreaSearchInput").value = ""; if (state.user) await sb.rpc("upsert_my_location", { p_lat:pos.coords.latitude, p_lng:pos.coords.longitude }); $("nearActiveModeLabel").textContent = "📍 Location ON — showing online & closest first."; await loadNearbyMembersRpc(); renderNearbyResults(); }, () => showToast("Location denied.")));
+  $("nearSearchAreaBtn").addEventListener("click", async () => { const area = $("nearAreaSearchInput").value.trim(), geo = area ? await G.geocodeDestination("Kenya","Nairobi",area) : null; state.nearDiscovery = { mode:area?"manual":"none", coords:geo, label:area||"", manualArea:area }; if (area) { $("nearDistFilter").value = "any"; state.nearFilters.dist = "any"; $("nearActiveModeLabel").textContent = `Showing members in: ${area}`; } await loadNearbyMembersRpc(); renderNearbyResults(); });
+  $("nearQuickClearBtn").addEventListener("click", async () => { state.nearDiscovery = { mode:"none", coords:null, label:"", manualArea:"" }; $("nearAreaSearchInput").value = ""; $("nearActiveModeLabel").textContent = "Showing online & nearby members."; await loadNearbyMembersRpc(); renderNearbyResults(); });
   ["nearDistFilter","nearAgeFilter","nearOnlineOnlyCheck"].forEach(id => $(id).addEventListener("change", async () => { state.nearFilters = { dist:$("nearDistFilter").value, age:$("nearAgeFilter").value, onlineOnly:$("nearOnlineOnlyCheck").checked }; await loadNearbyMembersRpc(); renderNearbyResults(); }));
   document.querySelectorAll("[data-near-guest-gender]").forEach(b => b.addEventListener("click", () => { state.nearGuestGender = b.getAttribute("data-near-guest-gender"); renderNearbyResults(); }));
-  $("nearResetFiltersBtn").addEventListener("click", async () => { $("nearDistFilter").value = "25"; $("nearAgeFilter").value = "any"; $("nearOnlineOnlyCheck").checked = false; state.nearFilters = { dist:"25", age:"any", onlineOnly:false }; await loadNearbyMembersRpc(); renderNearbyResults(); });
+  $("nearResetFiltersBtn").addEventListener("click", async () => { $("nearDistFilter").value = "25"; $("nearAgeFilter").value = "any"; $("nearOnlineOnlyCheck").checked = false; $("nearAreaSearchInput").value = ""; state.nearDiscovery = { mode:"none", coords:null, label:"", manualArea:"" }; state.nearFilters = { dist:"25", age:"any", onlineOnly:false }; await loadNearbyMembersRpc(); renderNearbyResults(); });
 
   /* WAVE */
   async function sendDirectWave(recAcc) {
     if (!state.user) { openSignInModal("Sign in to wave."); return; }
-    const rid = recAcc.id || recAcc.user_id; if (!rid || rid === state.user.id || await C.isBlockedBetween(rid)) return;
+    const rid = recAcc.id || recAcc.user_id; if (!rid || rid === state.user.id || await isBlockedBetween(rid)) return;
     if (state.waves.some(w => w.sender_id === state.user.id && w.recipient_id === rid && (Date.now() - new Date(w.created_at).getTime()) < 900000)) { showToast("Cooldown active."); return; }
     const { data } = await sb.from("waves").insert({ sender_id:state.user.id, recipient_id:rid, target_area:recAcc.area||"" }).select().single();
     if (data) { await addNotification(rid, { type:"wave", category:"waves", refId:data.id, text:`👋 ${state.user.name} waved at you!`, targetTab:"wave" }); await loadPrivateUserData(); renderWaveSection(); showToast(`👋 Waved at ${recAcc.name}!`); }
@@ -268,14 +259,15 @@
     $("waveHistoryList").innerHTML = !list.length ? `<div class="section-empty-box"><p>No waves yet.</p></div>` : "";
     list.forEach(w => {
       const iSent = w.sender_id === uid, pid = iSent ? w.recipient_id : w.sender_id, p = getMember(pid) || { id:pid, name:"Member" }, c = document.createElement("div"); c.className = "wave-card";
-      c.innerHTML = `<div class="wave-sender-left"><div class="wave-avatar-sm" style="background:${avatarBg(p.name)};">${escapeHtml(String(p.name).slice(0,2).toUpperCase())}</div><div><strong>${escapeHtml(p.name)}</strong><div class="field-hint">${w.status==="waved_back"?"👋 Mutual Wave Back":(iSent?"Wave sent":"👋 Waved at you!")}</div></div></div><div class="dash-item-actions">${(!iSent&&w.status==="sent")?`<button type="button" class="btn-primary" data-wb>Wave Back 👋</button>`:""}<button type="button" class="action-btn action-btn--reply" data-wt>Text</button></div>`;
+      c.innerHTML = `<div class="wave-sender-left"><div class="wave-avatar-sm" style="background:${avatarBg(p.name)};">${escapeHtml(String(p.name).slice(0,2).toUpperCase())}</div><div><strong>${escapeHtml(p.name)}</strong><div class="field-hint">${w.status==="waved_back"?"👋 Mutual Wave Back":(iSent?"Wave sent":"👋 Waved at you!")}</div></div></div><div class="dash-item-actions">${(!iSent&&w.status==="sent")?`<button type="button" class="btn-primary" data-wb>Wave Back 👋</button><button type="button" class="btn-ghost" data-wi>Ignore</button>`:""}<button type="button" class="action-btn action-btn--reply" data-wt>Text</button></div>`;
       if (c.querySelector("[data-wb]")) c.querySelector("[data-wb]").addEventListener("click", async () => { await sb.from("waves").update({ status:"waved_back", waved_back_at:new Date().toISOString() }).eq("id", w.id); await addNotification(w.sender_id, { type:"wave_back", category:"waves", refId:w.id, text:`👋 ${state.user.name} waved back!`, targetTab:"wave" }); await loadPrivateUserData(); renderWaveSection(); });
+      if (c.querySelector("[data-wi]")) c.querySelector("[data-wi]").addEventListener("click", async () => { await sb.from("waves").update({ status:"ignored" }).eq("id", w.id); await loadPrivateUserData(); renderWaveSection(); });
       c.querySelector("[data-wt]").addEventListener("click", async () => { const res = await sendPrivateMessage({ recipientId:pid, text:`Hi ${p.name} 👋!` }); if (res.ok) { state.activeDashTab="inbox"; state.dashMobileMenu=false; state.mobileChatOpen=true; navigateTo("dashboard"); } else showToast(res.error); });
       $("waveHistoryList").appendChild(c);
     });
   }
 
-  /* MINGLE & DISCUSS */
+  /* MINGLE & DISCUSS (FULL RESTORED: JOIN, LIKE, SHARE, CO-ADMIN, EDIT, DELETE, KICK, GUEST 18+) */
   $("toggleMingleNewBtn").addEventListener("click", () => { if (!state.user) { openSignInModal("Sign in to start a discussion."); return; } $("mingleNewForm").hidden = !$("mingleNewForm").hidden; });
   $("cancelMingleNewBtn").addEventListener("click", () => { $("mingleNewForm").hidden = true; });
   $("mingleGuestSignIn").addEventListener("click", () => openSignInModal("Sign in to message or attach pictures."));
@@ -288,7 +280,7 @@
     let photoPath = ""; if (state.mingleNewPicFile) { if (!$("mingleNewPicCheck").checked) { showToast("Confirm safe image check."); return; } photoPath = await uploadToBucket("nia-public", `${state.user.id}/mingle_${Date.now()}.jpg`, await compressImageBlob(state.mingleNewPicFile)); }
     const { data, error } = await sb.from("mingle_topics").insert({ author_id:state.user.id, author_name:state.user.name, county:"Nairobi", topic:$("mingleNewTopic").value, title, body, photo_path:photoPath, admins:[state.user.id], participants:[state.user.id] }).select().single();
     if (error) { showToast(error.message); return; }
-    e.target.reset(); $("mingleNewPicRemoveBtn").click(); $("mingleNewForm").hidden = true; await loadPublicData(); state.activeMingleId = data.id; renderMingle(); showToast("Discussion started!");
+    e.target.reset(); $("mingleNewPicRemoveBtn").click(); $("mingleNewForm").hidden = true; await loadMingleData(); state.activeMingleId = data.id; renderMingle(); showToast("Discussion started!");
   });
   $("mingleShowAllBtn").addEventListener("click", () => { state.mingleFilterMode = "all"; state.activeMingleId = null; renderMingle(); });
   $("mingleShowJoinedBtn").addEventListener("click", () => { state.mingleFilterMode = "joined"; state.activeMingleId = null; renderMingle(); });
@@ -304,42 +296,58 @@
     if (state.activeMingleId) {
       const topic = all.find(x => x.id === state.activeMingleId); if (!topic) { state.activeMingleId = null; renderMingle(); return; }
       $("mingleListView").hidden = true; $("mingleDetailView").hidden = false; $("mingleGuestBar").hidden = Boolean(state.user);
-      const isCreator = uid === topic.author_id, isKicked = uid && (topic.kicked||[]).includes(uid), comments = (topic.comments||[]).filter(c => !state.myBlocks.has(c.author_id)), det = $("mingleDetailContent");
-      det.innerHTML = `<article class="mingle-detail-card"><div class="intro-meta"><div><h2 style="font-family:Fraunces,serif;color:var(--plum-deep);">${escapeHtml(topic.title)}</h2><p class="field-hint">By ${escapeHtml(topic.author_name)} · ${escapeHtml(topic.topic)} · ${formatRelativeTime(topic.created_at)}</p></div>${isCreator?`<button type="button" class="btn-danger-soft" id="delTopicBtn">Delete Topic</button>`:""}</div><p class="intro-text">${escapeHtml(topic.body)}</p>${topic.photo_path?`<img src="${getPublicMediaUrl(topic.photo_path)}" class="mingle-pic-preview" id="detPic"/>`:""}<div class="mingle-comment-list">${comments.map(c => { const isMine = uid && c.author_id === uid; return `<div class="mingle-comment"><div class="mingle-comment-top"><strong>${escapeHtml(c.author_name)} ${c.edited?`<span class="edited-tag">(Edited)</span>`:""} ${c.edited_by_creator?`<span class="edited-tag">(Edited by ${escapeHtml(c.edited_by_creator)})</span>`:""}</strong><div style="display:flex;gap:6px;">${(isMine||isCreator)?`<button type="button" class="text-link-btn" data-ed-c="${c.id}">Edit</button><button type="button" class="text-link-btn" data-dl-c="${c.id}" style="color:#a93226;">Delete</button>`:""}${(isCreator && c.author_id && c.author_id !== uid)?`<button type="button" class="btn-danger-soft" data-kk="${c.author_id}" style="padding:2px 7px;font-size:.68rem;">Remove User</button>`:""}</div></div>${state.editingMingleCommentId===c.id?`<form data-save-c="${c.id}" style="display:flex;gap:6px;margin-top:6px;"><input class="text-input" value="${escapeHtml(c.text)}" required/><button type="submit" class="btn-primary">Save</button></form>`:`<div>${escapeHtml(c.text)}</div>`}${c.photo_path?`<img src="${getPublicMediaUrl(c.photo_path)}" class="mingle-pic-preview" data-zm="${getPublicMediaUrl(c.photo_path)}"/>`:""}</div>`; }).join("")}</div>${isKicked?`<div class="ended-banner">You were removed from this discussion by the creator.</div>`:`<form class="reply-box" id="mingleDetailReplyForm" style="margin-top:12px;">${!state.user?`<input id="guestReplyName" class="text-input" placeholder="Guest Nickname" required style="margin-bottom:8px;"/>`:""}<div style="display:flex;gap:6px;"><input id="mingleDetailInput" class="text-input" placeholder="Write a reply..." required/><button type="submit" class="btn-primary">Post</button></div>${state.user?`<div style="margin-top:8px;"><label class="pill-action-btn" style="cursor:pointer;">&#128247; Attach Picture<input type="file" id="mingleReplyPicInput" accept="image/*" hidden/></label></div>`:""}</form>`}</article>`;
+      const isCreator = uid === topic.author_id, isAdmin = uid && (isCreator || (topic.admins||[]).includes(uid)), isJoined = uid && (topic.participants||[]).includes(uid), isKicked = uid && (topic.kicked||[]).includes(uid), comments = (topic.comments||[]).filter(c => !state.myBlocks.has(c.author_id)), det = $("mingleDetailContent");
+      const coAdminCands = (topic.participants||[]).filter(p => p !== topic.author_id && !(topic.kicked||[]).includes(p));
+      det.innerHTML = `<article class="mingle-detail-card"><div class="intro-meta"><div><h2 style="color:var(--plum-deep);">${escapeHtml(topic.title)}</h2><p class="field-hint">By ${escapeHtml(topic.author_name)} · ${escapeHtml(topic.topic)} · &#128101; ${(topic.participants||[]).length} · ${formatRelativeTime(topic.created_at)}</p></div><div style="display:flex;gap:6px;"><button type="button" class="btn-secondary" id="detShareBtn">&#128279; Share</button><button type="button" class="btn-primary" id="detJoinBtn">${isJoined?"Joined &#10003;":"Join"}</button>${isCreator?`<button type="button" class="btn-danger-soft" id="delTopicBtn">Delete</button>`:""}</div></div><p class="intro-text">${escapeHtml(topic.body)}</p>${topic.photo_path?`<img src="${getPublicMediaUrl(topic.photo_path)}" class="mingle-pic-preview" id="detPic"/>`:""}${(!state.user||state.user.id!==topic.author_id)?`<button type="button" class="btn-secondary" id="detPmAuthor" style="margin-bottom:10px;">Message ${escapeHtml(topic.author_name)} Privately</button>`:""}${isAdmin&&coAdminCands.length?`<div class="mingle-admin-bar"><strong style="font-size:.8rem;">Co-Admin:</strong><div style="display:flex;gap:6px;"><select id="coAdmSel" class="select-input" style="width:auto;padding:4px 8px;">${coAdminCands.map(p=>`<option value="${p}">${escapeHtml(getMember(p)?.name||"Member")} ${(topic.admins||[]).includes(p)?"(Admin)":""}</option>`).join("")}</select><button type="button" class="btn-secondary" id="toggleCoAdmBtn">Toggle Co-Admin</button></div></div>`:""}<div class="mingle-comment-list">${comments.map(c => { const isMine = uid && c.author_id === uid; return `<div class="mingle-comment"><div class="mingle-comment-top"><strong>${escapeHtml(c.author_name)} ${c.edited?`<span class="edited-tag">(Edited)</span>`:""} ${c.edited_by_creator?`<span class="edited-tag">(Edited by ${escapeHtml(c.edited_by_creator)})</span>`:""}</strong><div style="display:flex;gap:6px;">${(c.author_id&&(!uid||uid!==c.author_id))?`<button type="button" class="text-link-btn" data-pm-c="${c.author_id}">Message</button>`:""}${(isMine||isAdmin)?`<button type="button" class="text-link-btn" data-ed-c="${c.id}">Edit</button><button type="button" class="text-link-btn" data-dl-c="${c.id}" style="color:#a93226;">Delete</button>`:""}${(isAdmin && c.author_id && c.author_id !== topic.author_id && c.author_id !== uid)?`<button type="button" class="btn-danger-soft" data-kk="${c.author_id}" style="padding:2px 7px;font-size:.68rem;">Remove</button>`:""}</div></div>${state.editingMingleCommentId===c.id?`<form data-save-c="${c.id}" style="display:flex;gap:6px;margin-top:6px;"><input class="text-input" value="${escapeHtml(c.text)}" required/><button type="submit" class="btn-primary">Save</button></form>`:`<div>${escapeHtml(c.text)}</div>`}${c.photo_path?`<img src="${getPublicMediaUrl(c.photo_path)}" class="mingle-pic-preview" data-zm="${getPublicMediaUrl(c.photo_path)}"/>`:""}</div>`; }).join("")}</div>${isKicked?`<div class="ended-banner">You were removed from this discussion.</div>`:`<form class="reply-box" id="mingleDetailReplyForm" style="margin-top:12px;">${!state.user?`<div class="two-col" style="margin-bottom:8px;"><input id="guestReplyName" class="text-input" placeholder="Guest Nickname" required/><label style="display:flex;align-items:center;gap:6px;font-size:.76rem;font-weight:700;"><input type="checkbox" id="guest18Chk" required/> I confirm I am 18+</label></div>`:""}<div style="display:flex;gap:6px;"><input id="mingleDetailInput" class="text-input" placeholder="Write a reply..." required/><button type="submit" class="btn-primary">Post</button></div>${state.user?`<div style="margin-top:8px;"><label class="pill-action-btn" style="cursor:pointer;">&#128247; Attach Picture<input type="file" id="mingleReplyPicInput" accept="image/*" hidden/></label></div>`:""}</form>`}</article>`;
+      $("detShareBtn").addEventListener("click", () => shareSiteOrLink(topic.title, topic.title, `${location.href.split("#")[0]}#mingle=${topic.id}`));
+      $("detJoinBtn").addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } const s = new Set(topic.participants||[]); if (s.has(uid) && uid!==topic.author_id) s.delete(uid); else s.add(uid); await sb.from("mingle_topics").update({ participants:[...s] }).eq("id", topic.id); await loadMingleData(); renderMingle(); });
+      if ($("detPmAuthor")) $("detPmAuthor").addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } const res = await sendPrivateMessage({ recipientId:topic.author_id, text:`Hi ${topic.author_name}, saw your discussion "${topic.title}".` }); if (res.ok) { state.activeDashTab="inbox"; state.dashMobileMenu=false; state.mobileChatOpen=true; navigateTo("dashboard"); } else showToast(res.error); });
+      if ($("toggleCoAdmBtn")) $("toggleCoAdmBtn").addEventListener("click", async () => { const p = $("coAdmSel").value, ad = new Set(topic.admins||[]); ad.has(p)?ad.delete(p):ad.add(p); await sb.from("mingle_topics").update({ admins:[...ad] }).eq("id", topic.id); await loadMingleData(); renderMingle(); showToast("Updated Co-Admin."); });
       if ($("detPic")) $("detPic").addEventListener("click", () => openLightbox(getPublicMediaUrl(topic.photo_path), topic.title));
       det.querySelectorAll("[data-zm]").forEach(i => i.addEventListener("click", () => openLightbox(i.getAttribute("data-zm"))));
-      if ($("delTopicBtn")) $("delTopicBtn").addEventListener("click", () => openConfirmModal("Delete Topic?", "Remove this discussion?", async () => { await sb.from("mingle_topics").delete().eq("id", topic.id); state.activeMingleId = null; await loadPublicData(); renderMingle(); }, "Delete"));
+      if ($("delTopicBtn")) $("delTopicBtn").addEventListener("click", () => openConfirmModal("Delete Topic?", "Remove this discussion?", async () => { await sb.from("mingle_topics").delete().eq("id", topic.id); state.activeMingleId = null; await loadMingleData(); renderMingle(); }, "Delete"));
+      det.querySelectorAll("[data-pm-c]").forEach(b => b.addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } const pid = b.getAttribute("data-pm-c"), res = await sendPrivateMessage({ recipientId:pid, text:`Hi! Saw your reply in "${topic.title}".` }); if (res.ok) { state.activeDashTab="inbox"; state.dashMobileMenu=false; state.mobileChatOpen=true; navigateTo("dashboard"); } else showToast(res.error); }));
       det.querySelectorAll("[data-ed-c]").forEach(b => b.addEventListener("click", () => { state.editingMingleCommentId = b.getAttribute("data-ed-c"); renderMingle(); }));
-      det.querySelectorAll("[data-save-c]").forEach(f => f.addEventListener("submit", async e => { e.preventDefault(); const txt = f.querySelector("input").value.trim(), cid = f.getAttribute("data-save-c"), com = comments.find(x => x.id === cid); if (G.containsBlockedContactInfo(txt)) { showToast("Blocked info."); return; } await sb.from("mingle_comments").update({ text:txt, edited:com.author_id===uid, edited_by_creator:(isCreator&&com.author_id!==uid)?state.user.name:(com.edited_by_creator||"") }).eq("id", cid); state.editingMingleCommentId = null; await loadPublicData(); renderMingle(); }));
-      det.querySelectorAll("[data-dl-c]").forEach(b => b.addEventListener("click", async () => { await sb.from("mingle_comments").delete().eq("id", b.getAttribute("data-dl-c")); await loadPublicData(); renderMingle(); showToast("Deleted."); }));
-      det.querySelectorAll("[data-kk]").forEach(b => b.addEventListener("click", async () => { const kid = b.getAttribute("data-kk"); await sb.from("mingle_topics").update({ kicked:[...new Set([...(topic.kicked||[]), kid])], participants:(topic.participants||[]).filter(x => x !== kid) }).eq("id", topic.id); await loadPublicData(); renderMingle(); showToast("User removed."); }));
-      if ($("mingleDetailReplyForm")) $("mingleDetailReplyForm").addEventListener("submit", async e => { e.preventDefault(); const txt = $("mingleDetailInput").value.trim(); if (G.containsBlockedContactInfo(txt)) { showToast("Blocked info."); return; } let rPath = ""; const pf = $("mingleReplyPicInput")?.files[0]; if (state.user && pf) rPath = await uploadToBucket("nia-public", `${state.user.id}/mrep_${Date.now()}.jpg`, await compressImageBlob(pf)); await sb.from("mingle_comments").insert({ topic_id:topic.id, author_id:uid||null, author_key:uid||"guest", author_name:state.user?state.user.name:($("guestReplyName").value.trim()||"Guest"), is_guest:!state.user, text:txt, photo_path:rPath }); if (uid) await sb.from("mingle_topics").update({ participants:[...new Set([...(topic.participants||[]), uid])] }).eq("id", topic.id); await loadPublicData(); renderMingle(); });
+      det.querySelectorAll("[data-save-c]").forEach(f => f.addEventListener("submit", async e => { e.preventDefault(); const txt = f.querySelector("input").value.trim(), cid = f.getAttribute("data-save-c"), com = comments.find(x => x.id === cid); if (G.containsBlockedContactInfo(txt)) { showToast("Blocked info."); return; } await sb.from("mingle_comments").update({ text:txt, edited:com.author_id===uid, edited_by_creator:(isAdmin&&com.author_id!==uid)?state.user.name:(com.edited_by_creator||"") }).eq("id", cid); state.editingMingleCommentId = null; await loadMingleData(); renderMingle(); }));
+      det.querySelectorAll("[data-dl-c]").forEach(b => b.addEventListener("click", async () => { await sb.from("mingle_comments").delete().eq("id", b.getAttribute("data-dl-c")); await loadMingleData(); renderMingle(); showToast("Deleted."); }));
+      det.querySelectorAll("[data-kk]").forEach(b => b.addEventListener("click", async () => { const kid = b.getAttribute("data-kk"); await sb.from("mingle_topics").update({ kicked:[...new Set([...(topic.kicked||[]), kid])], participants:(topic.participants||[]).filter(x => x !== kid) }).eq("id", topic.id); await loadMingleData(); renderMingle(); showToast("User removed."); }));
+      if ($("mingleDetailReplyForm")) $("mingleDetailReplyForm").addEventListener("submit", async e => { e.preventDefault(); const txt = $("mingleDetailInput").value.trim(); if (G.containsBlockedContactInfo(txt)) { showToast("Blocked info."); return; } if (!state.user) { const lp = Number(sessionStorage.getItem("nia_g_last")||0); if (Date.now()-lp < 15000) { showToast("Wait 15 seconds between guest replies."); return; } sessionStorage.setItem("nia_g_last", String(Date.now())); } let rPath = ""; const pf = $("mingleReplyPicInput")?.files[0]; if (state.user && pf) rPath = await uploadToBucket("nia-public", `${state.user.id}/mrep_${Date.now()}.jpg`, await compressImageBlob(pf)); await sb.from("mingle_comments").insert({ topic_id:topic.id, author_id:uid||null, author_key:uid||"guest", author_name:state.user?state.user.name:($("guestReplyName").value.trim()||"Guest"), is_guest:!state.user, text:txt, photo_path:rPath }); if (uid) await sb.from("mingle_topics").update({ participants:[...new Set([...(topic.participants||[]), uid])] }).eq("id", topic.id); await loadMingleData(); renderMingle(); });
       return;
     }
     $("mingleListView").hidden = false; $("mingleDetailView").hidden = true;
     const list = all.filter(t => (state.mingleFilterMode!=="joined"||(t.participants||[]).includes(uid)) && (state.mingleFilterMode!=="favs"||state.myFavourites.has(t.id)) && (ft==="all"||t.topic===ft) && (!q||[t.title,t.body,t.author_name].join(" ").toLowerCase().includes(q)));
     $("mingleThreadsList").innerHTML = !list.length ? `<div class="section-empty-box"><p>No discussions match.</p></div>` : "";
-    list.forEach(t => { const faved = uid && state.myFavourites.has(t.id), card = document.createElement("article"); card.className = "mingle-card-clean"; card.innerHTML = `<div class="mingle-card-top-row"><button type="button" class="mingle-topic-btn" data-op>${escapeHtml(t.title)}</button><button type="button" class="mingle-bookmark-btn${faved?" is-faved":""}" data-fv>${faved?"&#9733;":"&#9734;"}</button></div><p class="field-hint">By ${escapeHtml(t.author_name)} · ${escapeHtml(t.topic)} · ${(t.comments||[]).length} replies</p><p class="intro-text" style="margin:8px 0;">${escapeHtml(t.body.slice(0,120))}</p><button type="button" class="btn-primary" data-op>Open Discussion &rarr;</button>`; card.querySelectorAll("[data-op]").forEach(b => b.addEventListener("click", () => { state.activeMingleId = t.id; pushAppHistory(); renderMingle(); })); card.querySelector("[data-fv]").addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } state.myFavourites.has(t.id)?await sb.from("favourites").delete().eq("user_id", uid).eq("target_id", t.id):await sb.from("favourites").upsert({ user_id:uid, target_id:t.id }); await loadPrivateUserData(); renderMingle(); }); $("mingleThreadsList").appendChild(card); });
+    list.forEach(t => { const faved = uid && state.myFavourites.has(t.id), card = document.createElement("article"); card.className = "mingle-card-clean"; card.innerHTML = `<div class="mingle-card-top-row"><button type="button" class="mingle-topic-btn" data-op>${escapeHtml(t.title)}</button><button type="button" class="mingle-bookmark-btn${faved?" is-faved":""}" data-fv>${faved?"&#9733;":"&#9734;"}</button></div><p class="field-hint">By ${escapeHtml(t.author_name)} · ${escapeHtml(t.topic)} · &#128101; ${(t.participants||[]).length} · ${(t.comments||[]).length} replies</p><p class="intro-text" style="margin:8px 0;">${escapeHtml(t.body.slice(0,120))}</p><button type="button" class="btn-primary" data-op>Open Discussion &rarr;</button>`; card.querySelectorAll("[data-op]").forEach(b => b.addEventListener("click", () => { state.activeMingleId = t.id; pushAppHistory(); renderMingle(); })); card.querySelector("[data-fv]").addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } state.myFavourites.has(t.id)?await sb.from("favourites").delete().eq("user_id", uid).eq("target_id", t.id):await sb.from("favourites").upsert({ user_id:uid, target_id:t.id }); await loadPrivateUserData(); renderMingle(); }); $("mingleThreadsList").appendChild(card); });
   }
 
-  /* PROFILE MODAL */
+  /* FULL RESTORED MEMBER PROFILE MODAL */
   async function openMemberProfileModal(member) {
-    const uid = member.user_id || member.id, acc = getMember(uid) || member;
+    const uid = member.user_id || member.id, acc = getMember(uid) || member, isSelf = state.user && state.user.id === uid;
+    const verified = isMemberVerified(uid), online = isUserGenuinelyOnline(acc), canWave = online && acc.allow_waves !== false && !isSelf;
+    const liked = state.user && state.myLikesSent.includes(uid), faved = state.user && state.myFavourites.has(uid), mTid = hasMessagedMember(uid);
     const pReq = state.user ? (state.photoRequests.find(r=>r.owner_id===uid&&r.requester_id===state.user.id&&r.req_type==="profile")?.status||"none") : "none";
     const gReq = state.user ? (state.photoRequests.find(r=>r.owner_id===uid&&r.requester_id===state.user.id&&r.req_type==="gallery")?.status||"none") : "none";
     const vReq = state.user ? (state.photoRequests.find(r=>r.owner_id===uid&&r.requester_id===state.user.id&&r.req_type==="video")?.status||"none") : "none";
-    $("memberProfileBody").innerHTML = `<h2 class="modal-title">${escapeHtml(acc.name)}, ${acc.age}</h2><p class="field-hint" style="margin-bottom:10px;">${escapeHtml(G.formatAuthorLocation(acc))} · ${getVerificationBadgeHtml(uid)}</p>${(member.text||member.intro_text)?`<p class="intro-text">${escapeHtml(member.text||member.intro_text)}</p>`:""}<div class="settings-card"><div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="btn-secondary" id="reqPBtn">${pReq==="approved"?"View Profile Pic":(pReq==="pending"?"Requested":"Request Profile Pic")}</button><button type="button" class="btn-secondary" id="reqGBtn">${gReq==="approved"?"View Photos":(gReq==="pending"?"Requested":"Request Photos")}</button><button type="button" class="btn-secondary" id="reqVBtn">${vReq==="approved"?"View Video":(vReq==="pending"?"Requested":"Request Video")}</button></div></div><form class="reply-box" id="profReplyForm"><textarea class="textarea-input" rows="2" placeholder="Send private message..." required></textarea><button type="submit" class="btn-primary" style="margin-top:8px;">Send Message</button></form>`;
+    $("memberProfileBody").innerHTML = `<h2 class="modal-title">${escapeHtml(acc.name)}, ${acc.age}</h2><p class="field-hint" style="margin-bottom:8px;">${escapeHtml(G.formatAuthorLocation(acc))} · ${getVerificationBadgeHtml(uid)} · ${online?"🟢 Online":formatLastSeen(acc.last_seen_at)}</p>${(!verified&&!isSelf)?`<div style="margin-bottom:10px;background:#fef3c7;padding:8px 10px;border-radius:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;"><span style="font-size:.76rem;color:#92400e;">Not verified yet.</span><button type="button" class="btn-secondary" id="mReqVerifBtn" style="padding:4px 10px;font-size:.72rem;">Request Verification</button></div>`:""}${(member.text||member.intro_text)?`<p class="intro-text">${escapeHtml(member.text||member.intro_text)}</p>`:""}${renderMeetingDetails(member.meeting_location, member.meeting_datetime)}<div class="settings-card" style="margin-bottom:10px;"><div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="btn-secondary" id="reqPBtn">${pReq==="approved"?"View Profile Pic":(pReq==="pending"?"Requested":"Request Profile Pic")}</button><button type="button" class="btn-secondary" id="reqGBtn">${gReq==="approved"?"View Photos":(gReq==="pending"?"Requested":"Request Photos")}</button><button type="button" class="btn-secondary" id="reqVBtn">${vReq==="approved"?"View Video":(vReq==="pending"?"Requested":"Request Video")}</button></div></div>${!isSelf?`<div class="actions-left" style="margin-bottom:10px;">${mTid?`<button type="button" class="messaged-pill" id="mOpenChatBtn">Open Chat &rarr;</button>`:""}${canWave?`<button type="button" class="action-btn" id="mWaveBtn">&#128075; Wave</button>`:""}<button type="button" class="action-btn${liked?" is-liked":""}" id="mLikeBtn">${liked?"&#9829; Liked":"&#9825; Like"}</button><button type="button" class="action-btn${faved?" is-faved":""}" id="mFavBtn">${faved?"&#9733; Saved":"&#9734; Save"}</button><button type="button" class="report-btn" id="mRepBtn">Report</button><button type="button" class="btn-danger-soft" id="mBlkBtn">Block</button></div>`:""}<form class="reply-box" id="profReplyForm"><textarea class="textarea-input" rows="2" placeholder="Send private message..." required></textarea><button type="submit" class="btn-primary" style="margin-top:8px;">Send Message</button></form>`;
+
     const reqMedia = async type => {
       if (!state.user) { openSignInModal(); return; }
       requireAdultConsent(async () => {
         const st = type==="profile"?pReq:type==="gallery"?gReq:vReq;
         if (st === "approved") { const { data: fp } = await sb.from("profiles").select("profile_photo_path,gallery_paths,private_video_path").eq("id", uid).single(); const path = type==="profile"?fp?.profile_photo_path:type==="video"?fp?.private_video_path:(fp?.gallery_paths||[]).find(Boolean); if (!path) { showToast("No file uploaded yet."); return; } openLightbox(await getSignedPrivateUrl(path), `${acc.name}'s ${type}`, type === "video"); return; }
         await sb.from("photo_requests").upsert({ owner_id:uid, requester_id:state.user.id, req_type:type, status:"pending" }, { onConflict:"owner_id,requester_id,req_type" });
-        await sendPrivateMessage({ recipientId:uid, text:`${type==="video"?"🎥":"📸"} ${type} requested.`, bypassCheck:true });
-        await loadPrivateUserData(); showToast("Request sent to Inbox!"); openMemberProfileModal(acc);
+        await sendPrivateMessage({ recipientId:uid, text:`${type==="video"?"🎥":"📸"} ${type} requested.`, isSystemRequest:true });
+        showToast("Request sent to Inbox!"); openMemberProfileModal(acc);
       });
     };
     $("reqPBtn").addEventListener("click", () => reqMedia("profile")); $("reqGBtn").addEventListener("click", () => reqMedia("gallery")); $("reqVBtn").addEventListener("click", () => reqMedia("video"));
+    if ($("mReqVerifBtn")) $("mReqVerifBtn").addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } await sb.from("verification_requests").upsert({ target_id:uid, requester_id:state.user.id, requester_name:state.user.name }); await addNotification(uid, { type:"verif_req", category:"reqs", text:`${state.user.name} requested you verify your account.`, targetTab:"settings" }); showToast("Verification requested."); });
+    if ($("mOpenChatBtn")) $("mOpenChatBtn").addEventListener("click", () => { $("memberProfileModal").classList.remove("is-open"); state.activeThreadId=mTid; state.dashMobileMenu=false; state.mobileChatOpen=true; state.activeDashTab="inbox"; navigateTo("dashboard"); });
+    if ($("mWaveBtn")) $("mWaveBtn").addEventListener("click", () => sendDirectWave(acc));
+    if ($("mLikeBtn")) $("mLikeBtn").addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } state.myLikesSent.includes(uid)?await sb.from("likes").delete().eq("liker_id", state.user.id).eq("liked_id", uid):await sb.from("likes").upsert({ liker_id:state.user.id, liked_id:uid }); await loadPrivateUserData(); openMemberProfileModal(acc); });
+    if ($("mFavBtn")) $("mFavBtn").addEventListener("click", async () => { if (!state.user) { openSignInModal(); return; } state.myFavourites.has(uid)?await sb.from("favourites").delete().eq("user_id", state.user.id).eq("target_id", uid):await sb.from("favourites").upsert({ user_id:state.user.id, target_id:uid }); await loadPrivateUserData(); openMemberProfileModal(acc); });
+    if ($("mRepBtn")) $("mRepBtn").addEventListener("click", () => { $("memberProfileModal").classList.remove("is-open"); openReportModal("member", uid, acc.name); });
+    if ($("mBlkBtn")) $("mBlkBtn").addEventListener("click", () => { $("memberProfileModal").classList.remove("is-open"); blockMember(uid, acc.name); });
     $("profReplyForm").addEventListener("submit", async e => { e.preventDefault(); const res = await sendPrivateMessage({ recipientId:uid, text:$("profReplyForm").querySelector("textarea").value.trim() }); if (!res.ok) { showToast(res.error); return; } $("memberProfileModal").classList.remove("is-open"); state.activeDashTab = "inbox"; state.dashMobileMenu = false; state.mobileChatOpen = true; navigateTo("dashboard"); });
     $("memberProfileModal").classList.add("is-open");
   }
@@ -350,10 +358,8 @@
   document.querySelectorAll("[data-dash-tab]").forEach(b => b.addEventListener("click", () => { state.dashMobileMenu = false; switchDashTab(b.getAttribute("data-dash-tab")); renderDashboard(); }));
   $("dashBackToMenuBtn").addEventListener("click", () => { state.dashMobileMenu = true; renderDashboard(); });
   $("dashAdminNavBtn").addEventListener("click", () => navigateTo("admin"));
-  $("dashVerifySelfieBtn").addEventListener("click", openLiveSelfieModal);
-  $("openLiveSelfieBtn").addEventListener("click", openLiveSelfieModal);
-  $("walletOpenTopUpBtn").addEventListener("click", openMpesaTopUpModal);
-  $("goToMyPhotosBtn").addEventListener("click", () => { switchDashTab("media"); renderDashboard(); });
+  $("dashVerifySelfieBtn").addEventListener("click", openLiveSelfieModal); $("openLiveSelfieBtn").addEventListener("click", openLiveSelfieModal);
+  $("walletOpenTopUpBtn").addEventListener("click", openMpesaTopUpModal); $("goToMyPhotosBtn").addEventListener("click", () => { switchDashTab("media"); renderDashboard(); });
   $("dashPostNewIntroBtn").addEventListener("click", () => { state.meetTab = "intros"; state.composerOpen = true; navigateTo("meet"); });
   $("dashSidebarPicToggleSwitch").addEventListener("change", () => { state.showDashPic = $("dashSidebarPicToggleSwitch").checked; renderDashboard(); });
   $("inboxFilterActive").addEventListener("click", () => { state.inboxFilter = "active"; renderDashboard(); }); $("inboxFilterArchived").addEventListener("click", () => { state.inboxFilter = "archived"; renderDashboard(); });
@@ -369,7 +375,7 @@
 
     $("walletFreeBal").textContent = state.user.free_text_tokens || 0; $("walletPaidBal").textContent = state.user.paid_tokens || 0;
     $("walletTabCount").textContent = (state.user.free_text_tokens||0) + (state.user.paid_tokens||0);
-    $("tokenHistoryList").innerHTML = !state.tokenHistory.length ? `<div class="section-empty-box"><p>No transactions yet.</p></div>` : state.tokenHistory.map(t => `<div class="dash-item"><div class="dash-item-main"><div class="dash-item-title">${escapeHtml(t.reason)}</div><div class="dash-item-meta">${t.token_type==="free_text"?"Free Text":"Paid"} · ${formatRelativeTime(t.created_at)}</div></div><strong style="color:${t.amount>0?"#166c3c":"#a93226"};">${t.amount>0?"+":""}${t.amount}</strong></div>`).join("");
+    $("tokenHistoryList").innerHTML = !state.tokenHistory.length ? `<div class="section-empty-box"><p>No transactions yet.</p></div>` : state.tokenHistory.map(t => `<div class="dash-item"><div class="dash-item-main"><div class="dash-item-title">${escapeHtml(t.reason)}</div><div class="dash-item-meta">${t.token_type==="free_text"?"Free Text":"Paid"} · ${formatRelativeTime(t.created_at)}</div></div><strong style="color:${t.amount>0?"#16a34a":"#a93226"};">${t.amount>0?"+":""}${t.amount}</strong></div>`).join("");
 
     const visTh = state.conversations.filter(c => !state.myBlocks.has(c.user_a===uid?c.user_b:c.user_a) && (state.inboxFilter==="archived"?(c.archived_by||[]).includes(uid):!(c.archived_by||[]).includes(uid)));
     $("inboxTabCount").textContent = state.conversations.filter(c => !(c.archived_by||[]).includes(uid)).length;
@@ -383,12 +389,9 @@
       const act = visTh.find(t => t.id === state.activeThreadId);
       if (state.activeDashTab === "inbox" && (window.innerWidth > 900 || state.mobileChatOpen)) markThreadReadInMemoryAndDb(act.id);
       const msgs = state.messagesByThread[act.id] || [], pid = act.user_a === uid ? act.user_b : act.user_a, partner = getMember(pid) || { id:pid, name:"Member" };
-      const lockedForMe = state.user.gender === "male" && !act.unlocked_by_male && msgs.some(m => m.sender_id === pid), isMuted = (act.muted_by||[]).includes(uid);
+      const lockedForMe = state.user.gender === "male" && !act.unlocked_by_male && msgs.some(m => m.sender_id === pid && !/^(?:📸|🎥)\s*(profile|gallery|video)\s+requested\./i.test(m.text||"")), isMuted = (act.muted_by||[]).includes(uid);
       const mediaUrls = {};
-      await Promise.all(msgs.map(async m => {
-        if (m.media_path && (!m.is_locked || (m.unlocked_by||[]).includes(uid) || state.user.gender === "female")) mediaUrls[m.id] = await getSignedPrivateUrl(m.media_path);
-        if (m.voice_path) mediaUrls[m.id] = await getSignedPrivateUrl(m.voice_path);
-      }));
+      await Promise.all(msgs.map(async m => { if (m.media_path && (!m.is_locked || (m.unlocked_by||[]).includes(uid) || state.user.gender === "female")) mediaUrls[m.id] = await getSignedPrivateUrl(m.media_path); if (m.voice_path) mediaUrls[m.id] = await getSignedPrivateUrl(m.voice_path); }));
 
       inboxBox.innerHTML = `<div class="inbox-threads">${visTh.map(t=>{const p=getMember(t.user_a===uid?t.user_b:t.user_a)||{name:"Member"},tMsgs=state.messagesByThread[t.id]||[],unr=tMsgs.filter(x=>x.recipient_id===uid&&!x.read_at).length,l=tMsgs[tMsgs.length-1];return`<button type="button" class="thread-card-clean${t.id===act.id?" is-active":""}" data-tid="${t.id}"><div style="flex:1;min-width:0;"><strong>${(t.muted_by||[]).includes(uid)?"🔇 ":""}${escapeHtml(p.name)}</strong><div class="thread-preview">${escapeHtml(l?(l.voice_path?"🎤 Voice note":l.text):"New chat")}</div></div>${unr?`<span class="thread-unread-pill">${unr}</span>`:""}</button>`}).join("")}</div>
       <div class="inbox-chat-box"><div class="chat-header"><button type="button" class="btn-ghost mobile-chat-back" id="mobileChatBackBtn">&larr; Chats</button><strong>${escapeHtml(partner.name)}</strong><div class="chat-visible-actions"><button type="button" class="chat-act-pill" id="chatProfBtn">Profile</button><button type="button" class="chat-act-pill" id="chatVCall">&#128222;</button><button type="button" class="chat-act-pill" id="chatVidCall">&#127909;</button><button type="button" class="chat-act-pill" id="chatMuteBtn">${isMuted?"Unmute":"Mute"}</button><button type="button" class="chat-act-pill" id="chatArchBtn">${(act.archived_by||[]).includes(uid)?"Restore":"Archive"}</button><button type="button" class="chat-act-pill" id="chatRepBtn">Report</button><button type="button" class="chat-act-pill is-danger" id="chatEndBtn">End</button><button type="button" class="chat-act-pill is-danger" id="chatBlkBtn">Block</button></div></div>
@@ -405,8 +408,7 @@
       inboxBox.querySelectorAll("[data-tid]").forEach(b => b.addEventListener("click", () => { state.activeThreadId = b.getAttribute("data-tid"); state.mobileChatOpen = true; markThreadReadInMemoryAndDb(state.activeThreadId); renderDashboard(); }));
       $("mobileChatBackBtn").addEventListener("click", () => { state.mobileChatOpen = false; renderDashboard(); });
       $("chatProfBtn").addEventListener("click", () => openMemberProfileModal(partner));
-      $("chatVCall").addEventListener("click", () => initiatePrivateCall(act, partner, "voice"));
-      $("chatVidCall").addEventListener("click", () => initiatePrivateCall(act, partner, "video"));
+      $("chatVCall").addEventListener("click", () => initiatePrivateCall(act, partner, "voice")); $("chatVidCall").addEventListener("click", () => initiatePrivateCall(act, partner, "video"));
       $("chatMuteBtn").addEventListener("click", async () => { const s = new Set(act.muted_by||[]); s.has(uid)?s.delete(uid):s.add(uid); await sb.from("conversations").update({ muted_by:[...s] }).eq("id", act.id); await loadPrivateUserData(); renderDashboard(); showToast(s.has(uid)?"Muted.":"Unmuted."); });
       $("chatArchBtn").addEventListener("click", async () => { const s = new Set(act.archived_by||[]); s.has(uid)?s.delete(uid):s.add(uid); await sb.from("conversations").update({ archived_by:[...s] }).eq("id", act.id); await loadPrivateUserData(); renderDashboard(); });
       $("chatRepBtn").addEventListener("click", () => openReportModal("conversation", act.id, partner.name));
@@ -431,7 +433,6 @@
       }
     }
 
-    /* NOTIFICATIONS */
     const pend = state.photoRequests.filter(r => r.owner_id === uid && r.status === "pending");
     $("photoRequestsContainer").innerHTML = !pend.length ? "" : `<div class="settings-card"><h3>Pending Requests (${pend.length})</h3>${pend.map(r => `<div class="dash-item"><div class="dash-item-main"><strong>${escapeHtml(getMember(r.requester_id)?.name||"Member")}</strong> requested ${r.req_type}</div><div class="dash-item-actions"><button type="button" class="btn-secondary" data-vp="${r.requester_id}">View Profile</button><button type="button" class="btn-primary" data-ap="${r.id}">Approve</button><button type="button" class="btn-ghost" data-dc="${r.id}">Decline</button></div></div>`).join("")}</div>`;
     $("photoRequestsContainer").querySelectorAll("[data-vp]").forEach(b => b.addEventListener("click", () => openMemberProfileModal(getMember(b.getAttribute("data-vp")) || { id:b.getAttribute("data-vp"), name:"Member" })));
@@ -440,7 +441,6 @@
     $("notificationsList").innerHTML = !state.notifications.length ? `<div class="section-empty-box"><p>No alerts.</p></div>` : "";
     state.notifications.forEach(n => { const r = document.createElement("div"); r.className = `dash-item${n.unread?" is-unread":""}`; r.innerHTML = `<div class="dash-item-main"><div class="dash-item-title">${escapeHtml(n.text)}</div><div class="dash-item-meta">${formatRelativeTime(n.created_at)}</div></div><div class="dash-item-actions"><button type="button" class="btn-secondary" data-op>Open</button><button type="button" class="btn-ghost" data-dn>&times;</button></div>`; r.querySelector("[data-op]").addEventListener("click", () => { markNotifReadInMemoryAndDb(n); if (n.target_tab==="wave") { state.meetTab="wave"; navigateTo("meet"); return; } if (n.ref_id && n.target_tab==="inbox") { state.activeThreadId = n.ref_id; state.mobileChatOpen = true; } switchDashTab(n.target_tab||"inbox"); renderDashboard(); }); r.querySelector("[data-dn]").addEventListener("click", async () => { state.notifications = state.notifications.filter(x => x.id !== n.id); renderHeaderAuth(); updateBottomNavBadges(); renderDashboard(); await sb.from("notifications").delete().eq("id", n.id); }); $("notificationsList").appendChild(r); });
 
-    /* MY INTROS, LIKES & FAVOURITES */
     const myI = state.introductions.filter(i => i.user_id === uid); $("myIntrosTabCount").textContent = myI.length;
     $("myIntrosList").innerHTML = !myI.length ? `<div class="section-empty-box"><p>No intro yet.</p></div>` : myI.map(m => `<div class="dash-item"><div class="dash-item-main"><div class="dash-item-title">${escapeHtml(m.text)}</div><div class="dash-item-meta">${m.paused?"Paused":"Live"}</div></div><div class="dash-item-actions"><button type="button" class="btn-secondary" data-ed>Edit</button><button type="button" class="btn-secondary" data-ps="${m.id}" data-cur="${m.paused}">${m.paused?"Resume":"Pause"}</button><button type="button" class="btn-danger-soft" data-dl="${m.id}">Delete</button></div></div>`).join("");
     $("myIntrosList").querySelectorAll("[data-ed]").forEach(b => b.addEventListener("click", () => { state.meetTab="intros"; navigateTo("meet"); $("editExistingStoryBtn").click(); }));
@@ -456,7 +456,6 @@
     $("favouritesList").querySelectorAll("[data-vp]").forEach(b => b.addEventListener("click", () => openMemberProfileModal(getMember(b.getAttribute("data-vp"))||{id:b.getAttribute("data-vp"),name:"Member"})));
     $("likesReceivedList").hidden = state.lfSubTab !== "likes"; $("likesSentList").hidden = state.lfSubTab !== "sent"; $("favouritesList").hidden = state.lfSubTab !== "favs";
 
-    /* MY PHOTOS (PARALLEL URL LOADING) */
     const gal = state.user.gallery_paths || ["","",""]; $("mediaTabCount").textContent = (state.user.profile_photo_path?1:0) + gal.filter(Boolean).length;
     $("galleryProfilePreview").innerHTML = ownAv ? `<img src="${ownAv}"/>` : escapeHtml(state.user.name.slice(0,2).toUpperCase());
     $("removeProfPicBtn").hidden = !state.user.profile_photo_path; $("profPicVisibilitySelect").value = state.user.profile_pic_visibility || "request";
@@ -481,7 +480,6 @@
     $("sharedWithMeList").innerHTML = !swm.length ? `<p class="field-hint">No approved media shared with you yet.</p>` : swm.map(r => `<div class="dash-item"><span><strong>${escapeHtml(getMember(r.owner_id)?.name||"Member")}</strong> · ${r.req_type}</span><button type="button" class="btn-primary" data-sw="${r.owner_id}" data-st="${r.req_type}">Open</button></div>`).join("");
     $("sharedWithMeList").querySelectorAll("[data-sw]").forEach(b => b.addEventListener("click", async () => { const oid = b.getAttribute("data-sw"), rt = b.getAttribute("data-st"), { data: fp } = await sb.from("profiles").select("profile_photo_path,gallery_paths,private_video_path").eq("id", oid).single(); const p = rt==="profile"?fp?.profile_photo_path:rt==="video"?fp?.private_video_path:(fp?.gallery_paths||[]).find(Boolean); if (!p) showToast("Not uploaded yet."); else openLightbox(await getSignedPrivateUrl(p), rt, rt==="video"); }));
 
-    /* SETTINGS */
     const ha = state.user.hidden_areas || []; $("hiddenAreasChips").innerHTML = !ha.length ? `<span class="field-hint">Not hiding in any area.</span>` : ha.map(a => `<span class="area-chip">${escapeHtml(a)} <button type="button" data-rh="${escapeHtml(a)}">&times;</button></span>`).join("");
     $("hiddenAreasChips").querySelectorAll("[data-rh]").forEach(b => b.addEventListener("click", async () => { const nx = ha.filter(x => x !== b.getAttribute("data-rh")); await sb.from("profiles").update({ hidden_areas:nx }).eq("id", uid); await loadPrivateUserData(); renderDashboard(); }));
     $("profName").value = state.user.name; $("profAge").value = state.user.age; $("profGender").value = state.user.gender; $("profArea").value = state.user.area || "";
@@ -517,28 +515,42 @@
   async function loadAndRenderAdmin() {
     if (!state.user?.is_admin) return;
     const [{ data: verifs }, { data: reps }, { data: techs }, { data: contacts }] = await Promise.all([
-      sb.from("profiles").select("*").eq("verification_status","pending"),
-      sb.from("moderation_reports").select("*").order("created_at",{ ascending:false }),
-      sb.from("tech_issues").select("*").order("created_at",{ ascending:false }),
-      sb.from("contact_messages").select("*").order("created_at",{ ascending:false })
+      sb.from("profiles").select("*").eq("verification_status","pending"), sb.from("moderation_reports").select("*").order("created_at",{ ascending:false }),
+      sb.from("tech_issues").select("*").order("created_at",{ ascending:false }), sb.from("contact_messages").select("*").order("created_at",{ ascending:false })
     ]);
     $("admVerifCnt").textContent = (verifs||[]).length; $("admRepCnt").textContent = (reps||[]).length; $("admTechCnt").textContent = (techs||[]).length; $("admContactCnt").textContent = (contacts||[]).length;
     const urls = await Promise.all((verifs||[]).map(v => v.verif_doc_path ? getSignedPrivateUrl(v.verif_doc_path) : Promise.resolve("")));
     $("admVerifList").innerHTML = !(verifs||[]).length ? `<div class="section-empty-box"><p>No pending verifications.</p></div>` : "";
-    (verifs||[]).forEach((v, idx) => { const c = document.createElement("div"); c.className = "dash-item"; c.innerHTML = `<div class="dash-item-main"><strong>${escapeHtml(v.name)}, ${v.age} · ${escapeHtml(v.verif_phone)}</strong>${urls[idx]?`<img src="${urls[idx]}" style="width:110px;height:110px;object-fit:cover;border-radius:10px;margin-top:6px;display:block;"/>`:""}</div><div class="dash-item-actions"><button type="button" class="btn-primary" data-ap>Approve</button><button type="button" class="btn-danger-soft" data-rj>Reject</button></div>`; c.querySelector("[data-ap]").addEventListener("click", async () => { await sb.rpc("admin_review_verification", { p_target_id:v.id, p_approve:true }); loadAndRenderAdmin(); showToast("Approved!"); }); c.querySelector("[data-rj]").addEventListener("click", async () => { await sb.rpc("admin_review_verification", { p_target_id:v.id, p_approve:false }); loadAndRenderAdmin(); showToast("Rejected."); }); $("admVerifList").appendChild(c); });
-    $("admReportsList").innerHTML = !(reps||[]).length ? `<div class="section-empty-box"><p>No reports.</p></div>` : (reps||[]).map(r => `<div class="dash-item"><div class="dash-item-main"><strong>${escapeHtml(r.ref)} · ${escapeHtml(r.reason)}</strong><div class="dash-item-meta">${escapeHtml(r.display_label)} — ${escapeHtml(r.explanation||"")}</div></div><span class="cat-pill">${escapeHtml(r.status)}</span></div>`).join("");
-    $("admTechList").innerHTML = !(techs||[]).length ? `<div class="section-empty-box"><p>No tech issues.</p></div>` : (techs||[]).map(t => `<div class="dash-item"><div class="dash-item-main"><strong>${escapeHtml(t.issue_type)}</strong><div class="dash-item-meta">${escapeHtml(t.description||"")}</div></div><span class="cat-pill">${escapeHtml(t.status)}</span></div>`).join("");
+    (verifs||[]).forEach((v, idx) => { const isVid = String(v.verif_doc_path||"").endsWith(".webm"), c = document.createElement("div"); c.className = "dash-item"; c.innerHTML = `<div class="dash-item-main"><strong>${escapeHtml(v.name)}, ${v.age} · ${escapeHtml(v.verif_phone)}</strong>${urls[idx]?(isVid?`<video src="${urls[idx]}" controls style="width:160px;height:140px;border-radius:10px;margin-top:6px;display:block;background:#000;"></video>`:`<img src="${urls[idx]}" style="width:110px;height:110px;object-fit:cover;border-radius:10px;margin-top:6px;display:block;"/>`):""}</div><div class="dash-item-actions"><button type="button" class="btn-primary" data-ap>Approve</button><button type="button" class="btn-danger-soft" data-rj>Reject</button></div>`; c.querySelector("[data-ap]").addEventListener("click", async () => { await sb.rpc("admin_review_verification", { p_target_id:v.id, p_approve:true }); loadAndRenderAdmin(); showToast("Approved!"); }); c.querySelector("[data-rj]").addEventListener("click", async () => { await sb.rpc("admin_review_verification", { p_target_id:v.id, p_approve:false }); loadAndRenderAdmin(); showToast("Rejected."); }); $("admVerifList").appendChild(c); });
+
+    $("admReportsList").innerHTML = !(reps||[]).length ? `<div class="section-empty-box"><p>No reports.</p></div>` : "";
+    (reps||[]).forEach(r => { const c = document.createElement("div"); c.className = "dash-item"; c.innerHTML = `<div class="dash-item-main"><strong>${escapeHtml(r.ref)} · ${escapeHtml(r.reason)}</strong><div class="dash-item-meta">${escapeHtml(r.display_label)} — ${escapeHtml(r.explanation||"")}</div></div><div class="dash-item-actions"><span class="cat-pill">${escapeHtml(r.status)}</span><button type="button" class="btn-secondary" data-ds>Dismiss</button></div>`; c.querySelector("[data-ds]").addEventListener("click", async () => { await sb.from("moderation_reports").update({ status:"dismissed" }).eq("id", r.id); loadAndRenderAdmin(); }); $("admReportsList").appendChild(c); });
+
+    $("admTechList").innerHTML = !(techs||[]).length ? `<div class="section-empty-box"><p>No tech issues.</p></div>` : "";
+    (techs||[]).forEach(t => { const c = document.createElement("div"); c.className = "dash-item"; c.innerHTML = `<div class="dash-item-main"><strong>${escapeHtml(t.issue_type)}</strong><div class="dash-item-meta">${escapeHtml(t.description||"")}</div></div><div class="dash-item-actions"><span class="cat-pill">${escapeHtml(t.status)}</span><button type="button" class="btn-primary" data-rs>Resolve</button></div>`; c.querySelector("[data-rs]").addEventListener("click", async () => { await sb.from("tech_issues").update({ status:"resolved" }).eq("id", t.id); loadAndRenderAdmin(); }); $("admTechList").appendChild(c); });
+
     $("admContactList").innerHTML = !(contacts||[]).length ? `<div class="section-empty-box"><p>No contact messages.</p></div>` : (contacts||[]).map(c => `<div class="dash-item"><div class="dash-item-main"><strong>${escapeHtml(c.name)} (${escapeHtml(c.email)})</strong><div class="dash-item-meta">${escapeHtml(c.message)}</div></div></div>`).join("");
   }
 
+  /* INSTANT STARTUP (0ms RENDER + BACKGROUND SUPABASE REFRESH) */
   async function initApp() {
     populateLocationsUI();
+    hydratePublicFromCache();
+    const initial = location.hash==="#mingle"?"mingle":["intros","nearby","wave"].includes(location.hash.slice(1))?"meet":"home";
+    if (location.hash.startsWith("#mingle=")) { state.activeMingleId = location.hash.replace("#mingle=",""); navigateTo("mingle", null, true); }
+    else navigateTo(initial, null, true);
+
     sb.auth.onAuthStateChange(e => { if (e === "PASSWORD_RECOVERY") $("recoverySetPwModal").classList.add("is-open"); });
     const { data: { session } } = await sb.auth.getSession();
-    if (session?.user) await hydrateSignedInUser(session.user); else await loadPublicData();
-    navigateTo(location.hash==="#dashboard"&&state.user?"dashboard":location.hash==="#admin"&&state.user?.is_admin?"admin":["intros","nearby","wave"].includes(location.hash.slice(1))?"meet":"home", null, true);
+    if (session?.user) {
+      await hydrateSignedInUser(session.user);
+      if (location.hash === "#dashboard") { state.dashMobileMenu = true; navigateTo("dashboard", null, true); }
+      else if (location.hash === "#admin" && state.user?.is_admin) navigateTo("admin", null, true);
+    } else {
+      await loadPublicData();
+      state.onRefreshUI();
+    }
   }
   initApp();
 })();
-
 
