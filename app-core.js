@@ -166,9 +166,10 @@ window.NiaCore = (function () {
   $("closeConfirmModal").addEventListener("click", closeConfirm); $("cancelConfirmBtn").addEventListener("click", closeConfirm); $("confirmModal").addEventListener("click", e => { if (e.target === $("confirmModal")) closeConfirm(); });
   $("okConfirmBtn").addEventListener("click", () => { const fn = confirmCallback; closeConfirm(); if (fn) fn(); });
 
-  function openLightbox(src, cap = "", isVid = false, allowDownload = false) {
+  function openLightbox(src, cap = "", mediaKind = false, allowDownload = false) {
     const box = $("lightboxMediaBox");
-    if (isVid) box.innerHTML = `<video src="${src}" controls controlsList="nodownload noplaybackrate" disablePictureInPicture oncontextmenu="return false;" autoplay style="width:100%;max-height:70vh;border-radius:14px;background:#000;"></video>`;
+    if (mediaKind === "voice") box.innerHTML = `<audio src="${src}" controls controlsList="nodownload" autoplay style="width:100%;margin-top:12px;"></audio>`;
+    else if (mediaKind === true || mediaKind === "video") box.innerHTML = `<video src="${src}" controls controlsList="nodownload noplaybackrate" disablePictureInPicture oncontextmenu="return false;" autoplay style="width:100%;max-height:70vh;border-radius:14px;background:#000;"></video>`;
     else box.innerHTML = `<img src="${src}" ${allowDownload?"":'oncontextmenu="return false;"'} style="width:100%;max-height:66vh;object-fit:contain;border-radius:14px;background:#1c0e16;"/>${allowDownload ? `<div style="margin-top:10px;"><a href="${src}" download="nia-photo.jpg" target="_blank" rel="noopener" class="btn-secondary" style="display:inline-block;text-decoration:none;">&#11015; Download Photo</a></div>` : ""}`;
     $("lightboxCaption").textContent = cap; $("photoLightboxModal").classList.add("is-open");
   }
@@ -190,7 +191,7 @@ window.NiaCore = (function () {
   $("mpesaStkBtn").addEventListener("click", async () => { const ph = $("mpesaPhoneInput").value.trim(); if (!ph) { showToast("Enter Safaricom M-Pesa number."); return; } try { const res = await fetch("/api/mpesa/stkpush", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify({ userId:state.user.id, phone:ph, kes:state.mpesaBundle.kes, tokens:state.mpesaBundle.tokens }) }); if (!res.ok) throw new Error(); showToast("STK Push sent — check your phone."); } catch { showToast("Live Daraja server not deployed yet — use Simulate M-Pesa Payment below!"); } });
   $("mpesaSimulateBtn").addEventListener("click", async () => { const ph = $("mpesaPhoneInput").value.trim() || "0700000000"; const { data, error } = await sb.rpc("simulate_mpesa_topup", { p_kes:state.mpesaBundle.kes, p_tokens:state.mpesaBundle.tokens, p_phone:ph }); if (error || !data?.ok) { showToast(error?.message || "Top-up failed."); return; } await loadPrivateUserData(); state.onRefreshUI(); $("mpesaTopUpModal").classList.remove("is-open"); showToast(`+${state.mpesaBundle.tokens} Paid Tokens credited!`); });
 
-  /* LIVE VIDEO VERIFICATION (TIGHT FACE CROP + MIRROR-INVARIANT MATCH) */
+  /* FIXED 2-BLINK LIVE CAMERA VERIFICATION */
   function stopSelfieCam() { if (state.selfieRecorder && state.selfieRecorder.state === "recording") try { state.selfieRecorder.stop(); } catch {} if (state.selfieStream) { state.selfieStream.getTracks().forEach(t => t.stop()); state.selfieStream = null; } $("selfieVideo").srcObject = null; }
   function openLiveSelfieModal() {
     if (!state.user) return;
@@ -224,9 +225,15 @@ window.NiaCore = (function () {
         if (!state.selfieStream || state.selfieLivenessPassed) return;
         const res = fl.detectForVideo($("selfieVideo"), performance.now());
         if (res.faceLandmarks?.[0]) {
-          state.selfieFaceSeen = true; const bs = res.faceBlendshapes?.[0]?.categories || [], blinkL = bs.find(c => c.categoryName === "eyeBlinkLeft")?.score || 0, noseX = res.faceLandmarks[0][1].x;
-          if (state.selfiePrompt.type === "blink") { if (blinkL > 0.45 && !wasClosed) { wasClosed = true; blinks++; $("selfieStatusText").textContent = `Blink ${blinks}/2 detected...`; } else if (blinkL < 0.25) wasClosed = false; if (blinks >= 2) { state.selfieLivenessPassed = true; $("selfieStatusText").textContent = "✓ Liveness confirmed! Tap Capture & Verify."; return; } }
-          else if (noseX > 0.56 || noseX < 0.44) { state.selfieLivenessPassed = true; $("selfieStatusText").textContent = "✓ Head turn confirmed! Tap Capture & Verify."; return; }
+          state.selfieFaceSeen = true;
+          const bs = res.faceBlendshapes?.[0]?.categories || [];
+          const bL = bs.find(c => c.categoryName === "eyeBlinkLeft")?.score || 0, bR = bs.find(c => c.categoryName === "eyeBlinkRight")?.score || 0;
+          const blinkScore = Math.max(bL, bR), noseX = res.faceLandmarks[0][1].x;
+          if (state.selfiePrompt.type === "blink") {
+            if (blinkScore > 0.38 && !wasClosed) { wasClosed = true; blinks++; $("selfieStatusText").textContent = `Blink ${blinks}/2 detected — open eyes...`; }
+            else if (blinkScore < 0.32 && wasClosed) { wasClosed = false; }
+            if (blinks >= 2) { state.selfieLivenessPassed = true; $("selfieStatusText").textContent = "✓ Both blinks confirmed! Tap Capture & Verify."; return; }
+          } else if (noseX > 0.56 || noseX < 0.44) { state.selfieLivenessPassed = true; $("selfieStatusText").textContent = "✓ Head turn confirmed! Tap Capture & Verify."; return; }
         } else $("selfieStatusText").textContent = "Move into bright light & face the camera...";
         requestAnimationFrame(loop);
       };
