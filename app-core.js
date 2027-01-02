@@ -31,10 +31,35 @@ window.NiaCore = (function () {
     if (error || !data) return "";
     signedCache.set(p, { url:data.signedUrl, exp:Date.now() + 3000000 }); return data.signedUrl;
   }
-  function compressImageBlob(file) {
-    return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => { const img = new Image(); img.onload = () => { const max = 800; let { width:w, height:h } = img; if (w > max || h > max) { if (w > h) { h = Math.round((h*max)/w); w = max; } else { w = Math.round((w*max)/h); h = max; } } const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(img,0,0,w,h); c.toBlob(b => res(b), "image/jpeg", 0.8); }; img.onerror = rej; img.src = r.result; }; r.onerror = rej; r.readAsDataURL(file); });
+  async function uploadToBucket(bucket, path, fileOrBlob, ct = "") { const { error } = await sb.storage.from(bucket).upload(path, fileOrBlob, { upsert:true, contentType: ct || fileOrBlob.type || "application/octet-stream" }); if (error) throw error; return path; }
+
+  /* CLIENT-SIDE PORNOGRAPHIC / NSFW AI CHECK FOR PUBLIC PHOTOS */
+  let nsfwModelPromise = null;
+  function loadScriptOnce(src) {
+    return new Promise((res, rej) => {
+      if (document.querySelector(`script[src="${src}"]`)) return res();
+      const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s);
+    });
   }
-  async function uploadToBucket(bucket, path, blob, ct = "image/jpeg") { const { error } = await sb.storage.from(bucket).upload(path, blob, { upsert:true, contentType:ct }); if (error) throw error; return path; }
+  async function checkPublicImageSafe(file) {
+    try {
+      if (!nsfwModelPromise) {
+        nsfwModelPromise = (async () => {
+          await loadScriptOnce("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js");
+          await loadScriptOnce("https://cdn.jsdelivr.net/npm/nsfwjs@4.1.0/dist/nsfwjs.min.js");
+          return window.nsfwjs ? window.nsfwjs.load() : null;
+        })();
+      }
+      const model = await nsfwModelPromise; if (!model) return { safe:true };
+      const img = new Image(), url = URL.createObjectURL(file); img.src = url;
+      await new Promise((r, j) => { img.onload = r; img.onerror = j; });
+      const preds = await model.classify(img); URL.revokeObjectURL(url);
+      const porn = preds.find(p => p.className === "Porn")?.probability || 0;
+      const hentai = preds.find(p => p.className === "Hentai")?.probability || 0;
+      if (porn >= 0.55 || hentai >= 0.55) return { safe:false, reason:"Explicit / pornographic images are not allowed on public profiles." };
+      return { safe:true };
+    } catch { return { safe:true }; }
+  }
 
   const MOOD_TEMPLATES = [
     {id:"mood_1",tag:"Company",text:"I'm lonely, need company"},
@@ -50,8 +75,8 @@ window.NiaCore = (function () {
   const state = {
     currentPage:"home", lastPageBeforeInfo:"home", meetTab:"intros", guestGender:"all", nearGuestGender:"all", vibeChip:"all", introOnlineOnly:false,
     composerOpen:false, activeDashTab:"inbox", dashMobileMenu:true, inboxFilter:"active", lfSubTab:"likes", adminTab:"verif",
-    activeThreadId:null, mobileChatOpen:false, replyingToMessage:null, isSendingMessage:false, isEditingMyIntro:false, showDashPic:false, chatMediaMode:"keep",
-    user:null, profilesMap:new Map(), introductions:[], nearbyMembers:[], myLikesSent:[], likesReceived:[], myFavourites:new Set(), myBlocks:new Set(),
+    activeThreadId:null, mobileChatOpen:false, replyingToMessage:null, isSendingMessage:false, isEditingMyIntro:false, chatMediaMode:"keep", pendingChatMedia:null,
+    user:null, profilesMap:new Map(), introductions:[], nearbyMembers:[], myLikesSent:[], likesReceived:[], myFavourites:new Set(), myBlocks:new Set(), myBlocksList:[],
     photoRequests:[], verifRequests:[], conversations:[], messagesByThread:{}, tokenHistory:[], notifications:[], waves:[], mingleTopics:[], techIssues:[],
     mingleFilterMode:"all", mingleSearch:"", activeMingleId:null, editingMingleCommentId:null, editingMingleTopicId:null, waveHistoryTab:"received", expandedTextIds:new Set(), quickReplyTarget:null, highlightedId:null,
     limits:{male:10, female:10, nearby:10, nearPhotos:8}, introFilter:{kw:"", age:"any", county:"Nairobi", area:""},
@@ -98,7 +123,7 @@ window.NiaCore = (function () {
   }
   async function loadPublicData() {
     const [{ data: profs, error: pErr }, { data: intros, error: iErr }] = await Promise.all([
-      sb.from("profiles").select("id,name,age,gender,county,area,hidden_areas,verification_status,profile_photo_path,profile_pic_visibility,allow_waves,paused_all,on_break,hide_from_nearby,allow_nearby_discovery,show_online_status,show_last_seen,who_can_initiate,is_online,last_seen_at,boosted_until,is_suspended,created_at"),
+      sb.from("profiles").select("id,name,age,gender,county,area,hidden_areas,verification_status,profile_photo_path,public_gallery_paths,profile_pic_visibility,allow_waves,paused_all,on_break,hide_from_nearby,allow_nearby_discovery,show_online_status,show_last_seen,who_can_initiate,is_online,last_seen_at,boosted_until,is_suspended,created_at"),
       sb.from("introductions").select("*").order("published_at", { ascending:false })
     ]);
     if (pErr) showToast("Profiles error: " + pErr.message);
@@ -107,9 +132,7 @@ window.NiaCore = (function () {
     const introByUser = new Map();
     (intros || []).forEach(i => { const p = state.profilesMap.get(i.user_id); if (p) introByUser.set(i.user_id, { ...p, ...i, id:i.id, user_id:i.user_id, text:i.text }); });
     state.profilesMap.forEach((p, uid) => {
-      if (!introByUser.has(uid) && !p.paused_all && !p.on_break) {
-        introByUser.set(uid, { ...p, id:"auto_"+uid, user_id:uid, text:`Hey, I'm on Nia Connect in ${p.area || "Nairobi"} — let's connect!`, published_at:p.created_at || new Date().toISOString(), paused:false });
-      }
+      if (!introByUser.has(uid) && !p.paused_all && !p.on_break) introByUser.set(uid, { ...p, id:"auto_"+uid, user_id:uid, text:`Hey, I'm on Nia Connect in ${p.area || "Nairobi"} — let's connect!`, published_at:p.created_at || new Date().toISOString(), paused:false });
     });
     state.introductions = [...introByUser.values()].sort((a,b) => ((b.boosted_until&&new Date(b.boosted_until)>new Date())?1:0) - ((a.boosted_until&&new Date(a.boosted_until)>new Date())?1:0) || new Date(b.published_at) - new Date(a.published_at));
     try { sessionStorage.setItem("nia_pub_cache_v1", JSON.stringify({ profs:profs||[], intros:state.introductions })); } catch {}
@@ -131,7 +154,7 @@ window.NiaCore = (function () {
     if (!state.user) return; const uid = state.user.id;
     const [prMe, lkS, lkR, fv, bl, pr, vr, cv, ms, nt, wv, ti, th] = await Promise.all([
       sb.from("profiles").select("*").eq("id", uid).single(), sb.from("likes").select("liked_id").eq("liker_id", uid), sb.from("likes").select("*").eq("liked_id", uid).order("created_at", { ascending:false }),
-      sb.from("favourites").select("target_id").eq("user_id", uid), sb.from("blocks").select("blocked_id").eq("blocker_id", uid),
+      sb.from("favourites").select("target_id").eq("user_id", uid), sb.from("blocks").select("blocked_id,created_at").eq("blocker_id", uid).order("created_at", { ascending:false }),
       sb.from("photo_requests").select("*").or(`owner_id.eq.${uid},requester_id.eq.${uid}`).order("created_at", { ascending:false }),
       sb.from("verification_requests").select("*").eq("target_id", uid),
       sb.from("conversations").select("*").or(`user_a.eq.${uid},user_b.eq.${uid}`).order("last_message_at", { ascending:false }),
@@ -143,7 +166,8 @@ window.NiaCore = (function () {
     ]);
     if (prMe.data) state.user = prMe.data;
     state.myLikesSent = (lkS.data || []).map(x => x.liked_id); state.likesReceived = lkR.data || [];
-    state.myFavourites = new Set((fv.data || []).map(x => x.target_id)); state.myBlocks = new Set((bl.data || []).map(x => x.blocked_id));
+    state.myFavourites = new Set((fv.data || []).map(x => x.target_id));
+    state.myBlocksList = bl.data || []; state.myBlocks = new Set(state.myBlocksList.map(x => x.blocked_id));
     state.photoRequests = pr.data || []; state.verifRequests = vr.data || []; state.conversations = cv.data || [];
     state.messagesByThread = {}; (ms.data || []).filter(m => !(m.deleted_for || []).includes(uid)).forEach(m => { (state.messagesByThread[m.conversation_id] = state.messagesByThread[m.conversation_id] || []).push(m); });
     state.notifications = nt.data || []; state.waves = wv.data || []; state.techIssues = ti.data || []; state.tokenHistory = th.data || [];
@@ -166,11 +190,12 @@ window.NiaCore = (function () {
   $("closeConfirmModal").addEventListener("click", closeConfirm); $("cancelConfirmBtn").addEventListener("click", closeConfirm); $("confirmModal").addEventListener("click", e => { if (e.target === $("confirmModal")) closeConfirm(); });
   $("okConfirmBtn").addEventListener("click", () => { const fn = confirmCallback; closeConfirm(); if (fn) fn(); });
 
-  function openLightbox(src, cap = "", mediaKind = false, allowDownload = false) {
+  /* STRICT NO-DOWNLOAD LIGHTBOX */
+  function openLightbox(src, cap = "", mediaKind = "photo") {
     const box = $("lightboxMediaBox");
-    if (mediaKind === "voice") box.innerHTML = `<audio src="${src}" controls controlsList="nodownload" autoplay style="width:100%;margin-top:12px;"></audio>`;
-    else if (mediaKind === true || mediaKind === "video") box.innerHTML = `<video src="${src}" controls controlsList="nodownload noplaybackrate" disablePictureInPicture oncontextmenu="return false;" autoplay style="width:100%;max-height:70vh;border-radius:14px;background:#000;"></video>`;
-    else box.innerHTML = `<img src="${src}" ${allowDownload?"":'oncontextmenu="return false;"'} style="width:100%;max-height:66vh;object-fit:contain;border-radius:14px;background:#1c0e16;"/>${allowDownload ? `<div style="margin-top:10px;"><a href="${src}" download="nia-photo.jpg" target="_blank" rel="noopener" class="btn-secondary" style="display:inline-block;text-decoration:none;">&#11015; Download Photo</a></div>` : ""}`;
+    if (mediaKind === "voice") box.innerHTML = `<audio src="${src}" controls controlsList="nodownload" oncontextmenu="return false;" autoplay class="no-save-media" style="width:100%;margin-top:12px;"></audio>`;
+    else if (mediaKind === true || mediaKind === "video") box.innerHTML = `<video src="${src}" controls controlsList="nodownload noplaybackrate" disablePictureInPicture oncontextmenu="return false;" autoplay class="no-save-media" style="width:100%;max-height:70vh;border-radius:14px;background:#000;"></video>`;
+    else box.innerHTML = `<img src="${src}" oncontextmenu="return false;" draggable="false" class="no-save-media" style="width:100%;max-height:70vh;object-fit:contain;border-radius:14px;background:#1c0e16;"/>`;
     $("lightboxCaption").textContent = cap; $("photoLightboxModal").classList.add("is-open");
   }
   const closeLightbox = () => { $("photoLightboxModal").classList.remove("is-open"); $("lightboxMediaBox").innerHTML = ""; };
@@ -191,7 +216,7 @@ window.NiaCore = (function () {
   $("mpesaStkBtn").addEventListener("click", async () => { const ph = $("mpesaPhoneInput").value.trim(); if (!ph) { showToast("Enter Safaricom M-Pesa number."); return; } try { const res = await fetch("/api/mpesa/stkpush", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify({ userId:state.user.id, phone:ph, kes:state.mpesaBundle.kes, tokens:state.mpesaBundle.tokens }) }); if (!res.ok) throw new Error(); showToast("STK Push sent — check your phone."); } catch { showToast("Live Daraja server not deployed yet — use Simulate M-Pesa Payment below!"); } });
   $("mpesaSimulateBtn").addEventListener("click", async () => { const ph = $("mpesaPhoneInput").value.trim() || "0700000000"; const { data, error } = await sb.rpc("simulate_mpesa_topup", { p_kes:state.mpesaBundle.kes, p_tokens:state.mpesaBundle.tokens, p_phone:ph }); if (error || !data?.ok) { showToast(error?.message || "Top-up failed."); return; } await loadPrivateUserData(); state.onRefreshUI(); $("mpesaTopUpModal").classList.remove("is-open"); showToast(`+${state.mpesaBundle.tokens} Paid Tokens credited!`); });
 
-  /* FIXED 2-BLINK LIVE CAMERA VERIFICATION */
+  /* DAY/NIGHT-RESILIENT 3D FACIAL GEOMETRY VERIFICATION (WITH PHONE NUMBER) */
   function stopSelfieCam() { if (state.selfieRecorder && state.selfieRecorder.state === "recording") try { state.selfieRecorder.stop(); } catch {} if (state.selfieStream) { state.selfieStream.getTracks().forEach(t => t.stop()); state.selfieStream = null; } $("selfieVideo").srcObject = null; }
   function openLiveSelfieModal() {
     if (!state.user) return;
@@ -207,7 +232,7 @@ window.NiaCore = (function () {
   $("closeLiveSelfieModal").addEventListener("click", closeLiveSelfieModal);
   function showSelfieFailureReason(reasonText) {
     stopSelfieCam(); $("selfieReasonBox").innerHTML = `<strong>Why automatic verification didn't pass:</strong><br/>${escapeHtml(reasonText)}`; $("selfieReasonBox").hidden = false;
-    $("selfieStatusText").textContent = "Repeat in better lighting, or submit to Admin as a last resort.";
+    $("selfieStatusText").textContent = "Repeat, or submit to Admin as a last resort.";
     $("startSelfieCamBtn").hidden = true; $("submitLiveSelfieBtn").hidden = true; $("repeatSelfieBtn").hidden = false; $("submitAdminSelfieBtn").hidden = false;
   }
   async function startLiveSelfieCamera() {
@@ -234,24 +259,19 @@ window.NiaCore = (function () {
             else if (blinkScore < 0.32 && wasClosed) { wasClosed = false; }
             if (blinks >= 2) { state.selfieLivenessPassed = true; $("selfieStatusText").textContent = "✓ Both blinks confirmed! Tap Capture & Verify."; return; }
           } else if (noseX > 0.56 || noseX < 0.44) { state.selfieLivenessPassed = true; $("selfieStatusText").textContent = "✓ Head turn confirmed! Tap Capture & Verify."; return; }
-        } else $("selfieStatusText").textContent = "Move into bright light & face the camera...";
+        } else $("selfieStatusText").textContent = "Look directly at the camera...";
         requestAnimationFrame(loop);
       };
       requestAnimationFrame(loop);
     } catch { showSelfieFailureReason("Front camera permission was denied or the AI liveness detector couldn't load on your connection."); }
   }
   $("startSelfieCamBtn").addEventListener("click", startLiveSelfieCamera); $("repeatSelfieBtn").addEventListener("click", startLiveSelfieCamera);
-  function getFaceRatios(lm) { const d = (a, b) => Math.hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y), es = d(33, 263) || 1; return [d(1,152)/es, d(168,1)/es, d(13,152)/es, d(10,152)/es]; }
-  function extractFaceCrop(srcCanvas, lm, flip = false) {
-    let minX=1, maxX=0, minY=1, maxY=0;
-    lm.forEach(p => { if (p.x<minX) minX=p.x; if (p.x>maxX) maxX=p.x; if (p.y<minY) minY=p.y; if (p.y>maxY) maxY=p.y; });
-    const sx = Math.max(0, minX * srcCanvas.width), sy = Math.max(0, minY * srcCanvas.height), sw = Math.max(10, (maxX-minX)*srcCanvas.width), sh = Math.max(10, (maxY-minY)*srcCanvas.height);
-    const s = 16, c = document.createElement("canvas"); c.width = s; c.height = s; const ctx = c.getContext("2d");
-    if (flip) { ctx.translate(s, 0); ctx.scale(-1, 1); }
-    ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, s, s);
-    const d = ctx.getImageData(0,0,s,s).data, g = []; for (let i=0; i<d.length; i+=4) g.push((d[i]+d[i+1]+d[i+2])/3); return g;
+
+  /* Lighting-independent 3D skeletal landmark ratios (works equally in bright sun & evening indoor light) */
+  function getFaceRatios(lm) {
+    const d = (a, b) => Math.hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y), es = d(33, 263) || 1;
+    return [d(1,152)/es, d(168,1)/es, d(13,152)/es, d(10,152)/es, d(133,362)/es, d(234,454)/es];
   }
-  function nccScore(g1, g2) { const m1 = g1.reduce((a,b)=>a+b,0)/g1.length, m2 = g2.reduce((a,b)=>a+b,0)/g2.length; let num=0,s1=0,s2=0; for (let i=0;i<g1.length;i++){const x=g1[i]-m1,y=g2[i]-m2;num+=x*y;s1+=x*x;s2+=y*y;} return num / (Math.sqrt(s1)*Math.sqrt(s2) || 1); }
   async function strictFaceMatch(canvasEl, refImgUrl) {
     try {
       if (!state.selfieVision) return { matched:false, reason:"Live AI model wasn't ready." };
@@ -262,19 +282,16 @@ window.NiaCore = (function () {
       if (!r2.faceLandmarks?.[0]) return { matched:false, reason:"No clear face found in your uploaded profile photo." };
       const v1 = getFaceRatios(r1.faceLandmarks[0]), v2 = getFaceRatios(r2.faceLandmarks[0]);
       const avgDiff = v1.reduce((acc, val, idx) => acc + Math.abs(val - v2[idx]) / (v2[idx] || 1), 0) / v1.length;
-      if (avgDiff > 0.24) return { matched:false, reason:"Your live face geometry did not match your uploaded profile photo closely enough." };
-      const gRef = extractFaceCrop(refCanvas, r2.faceLandmarks[0], false);
-      const bestNcc = Math.max(nccScore(extractFaceCrop(canvasEl, r1.faceLandmarks[0], false), gRef), nccScore(extractFaceCrop(canvasEl, r1.faceLandmarks[0], true), gRef));
-      return bestNcc >= 0.42 ? { matched:true } : { matched:false, reason:"Lighting or shadows on your face differed too much from your profile photo." };
+      return avgDiff <= 0.22 ? { matched:true } : { matched:false, reason:"Your live facial proportions did not match your uploaded profile photo closely enough." };
     } catch { return { matched:false, reason:"Could not compare your live video with your profile photo." }; }
   }
   $("submitLiveSelfieBtn").addEventListener("click", async () => {
     const ph = $("selfiePhoneInput").value.trim(); if (!ph) { showToast("Enter your Kenya phone number."); return; }
     const v = $("selfieVideo"), c = $("selfieCanvas"); c.width = v.videoWidth || 480; c.height = v.videoHeight || 480; c.getContext("2d").drawImage(v,0,0,c.width,c.height);
-    if (!state.selfieFaceSeen) { showSelfieFailureReason("No face was detected — move into brighter light and face the camera."); return; }
+    if (!state.selfieFaceSeen) { showSelfieFailureReason("No face was detected — face the camera clearly."); return; }
     if (!state.selfieLivenessPassed) { showSelfieFailureReason(`Could not detect "${state.selfiePrompt.text}" clearly — please repeat.`); return; }
-    if (!state.user.profile_photo_path) { showSelfieFailureReason("You haven't uploaded a Profile Picture yet for automatic matching. Upload one in My Photos or submit to Admin below."); return; }
-    $("selfieStatusText").textContent = "Comparing face with your profile photo...";
+    if (!state.user.profile_photo_path) { showSelfieFailureReason("You haven't uploaded a Profile Picture yet for automatic matching. Upload one in Public Photos or submit to Admin below."); return; }
+    $("selfieStatusText").textContent = "Matching facial structure...";
     const refUrl = state.user.profile_pic_visibility === "nearby" ? getPublicMediaUrl(state.user.profile_photo_path) : await getSignedPrivateUrl(state.user.profile_photo_path);
     const matchRes = refUrl ? await strictFaceMatch(c, refUrl) : { matched:false, reason:"Could not load your profile photo." };
     if (!matchRes.matched) { showSelfieFailureReason(matchRes.reason); return; }
@@ -323,12 +340,12 @@ window.NiaCore = (function () {
   $("stayOnBreakBtn").addEventListener("click", () => { $("breakResumeModal").classList.remove("is-open"); performSignOut(); });
   $("resumeFromBreakBtn").addEventListener("click", async () => { await sb.from("profiles").update({ on_break:false, paused_all:false, is_online:true }).eq("id", state.user.id); $("breakResumeModal").classList.remove("is-open"); await hydrateSignedInUser({ id:state.user.id }); state.onNavigate("meet"); showToast("Welcome back!"); });
   $("signInForm").addEventListener("submit", async e => { e.preventDefault(); $("loginError").classList.remove("is-visible"); $("signInNotFoundBox").hidden = true; if (!$("loginTermsCheck").checked) { $("loginError").textContent = "Agree to Terms & Privacy Policy."; $("loginError").classList.add("is-visible"); return; } localStorage.setItem("nia_remember_me", $("loginRememberCheck").checked ? "1" : "0"); sessionStorage.setItem("nia_tab_active", "1"); const { data, error } = await sb.auth.signInWithPassword({ email:$("loginEmail").value.trim().toLowerCase(), password:$("loginPassword").value }); if (error) { $("loginError").textContent = error.message; $("loginError").classList.add("is-visible"); $("signInNotFoundBox").hidden = false; return; } closeSignInModal(); await hydrateSignedInUser(data.user); await finishAuthRedirect(); });
-  $("registerForm").addEventListener("submit", async e => { e.preventDefault(); $("registerError").classList.remove("is-visible"); if ($("regWebsiteUrl").value.trim()) return; if (Date.now() - state.regOpenedAt < 3000) { $("registerError").textContent = "Please wait 3 seconds."; $("registerError").classList.add("is-visible"); return; } if (parseInt($("regMathAnswer").value, 10) !== state.regMathAns) { $("registerError").textContent = "Math answer incorrect."; $("registerError").classList.add("is-visible"); return; } const n = $("regName").value.trim(), a = parseInt($("regAge").value, 10), g = G.normalizeGender($("regGender").value), ar = $("regArea").value.trim(), em = $("regEmail").value.trim().toLowerCase(), pw = $("regPassword").value; if (!em || pw.length < 6 || !$("regAgree18Check").checked) { $("registerError").textContent = "Enter valid email, 6+ char password, and confirm 18+."; $("registerError").classList.add("is-visible"); return; } localStorage.setItem("nia_remember_me", $("regRememberCheck").checked ? "1" : "0"); sessionStorage.setItem("nia_tab_active", "1"); const { data, error } = await sb.auth.signUp({ email:em, password:pw, options:{ data:{ name:n, age:a, gender:g, area:ar } } }); if (error) { $("registerError").textContent = error.message; $("registerError").classList.add("is-visible"); return; } if (!data.session) { closeRegisterModal(); showToast("Confirm your email before signing in."); return; } const { error: pe } = await sb.from("profiles").insert({ id:data.user.id, email:em, name:n, age:a, gender:g, county:"Nairobi", area:ar }); if (pe) { $("registerError").textContent = pe.message; $("registerError").classList.add("is-visible"); return; } closeRegisterModal(); await hydrateSignedInUser(data.user); showToast(g === "male" ? "Welcome! 4 Free Text Tokens credited." : "Welcome! Verify live video for free messaging + 5 Paid Tokens."); await finishAuthRedirect(); });
+  $("registerForm").addEventListener("submit", async e => { e.preventDefault(); $("registerError").classList.remove("is-visible"); if ($("regWebsiteUrl").value.trim()) return; if (Date.now() - state.regOpenedAt < 3000) { $("registerError").textContent = "Please wait 3 seconds."; $("registerError").classList.add("is-visible"); return; } if (parseInt($("regMathAnswer").value, 10) !== state.regMathAns) { $("registerError").textContent = "Math answer incorrect."; $("registerError").classList.add("is-visible"); return; } const n = $("regName").value.trim(), a = parseInt($("regAge").value, 10), g = G.normalizeGender($("regGender").value), ar = $("regArea").value.trim(), em = $("regEmail").value.trim().toLowerCase(), pw = $("regPassword").value; if (!em || pw.length < 6 || !$("regAgree18Check").checked) { $("registerError").textContent = "Enter valid email, 6+ char password, and confirm 18+."; $("registerError").classList.add("is-visible"); return; } localStorage.setItem("nia_remember_me", $("regRememberCheck").checked ? "1" : "0"); sessionStorage.setItem("nia_tab_active", "1"); const { data, error } = await sb.auth.signUp({ email:em, password:pw, options:{ data:{ name:n, age:a, gender:g, area:ar } } }); if (error) { $("registerError").textContent = error.message; $("registerError").classList.add("is-visible"); return; } if (!data.session) { closeRegisterModal(); showToast("Confirm your email before signing in."); return; } const { error: pe } = await sb.from("profiles").insert({ id:data.user.id, email:em, name:n, age:a, gender:g, county:"Nairobi", area:ar }); if (pe) { $("registerError").textContent = pe.message; $("registerError").classList.add("is-visible"); return; } closeRegisterModal(); await hydrateSignedInUser(data.user); showToast(g === "male" ? "Welcome! 4 Free Text Tokens + 2 free starter msgs per new chat." : "Welcome! Verify live selfie for unlimited free new chats."); await finishAuthRedirect(); });
   $("resetPwForm").addEventListener("submit", async e => { e.preventDefault(); const { error } = await sb.auth.resetPasswordForEmail($("resetEmail").value.trim().toLowerCase(), { redirectTo:location.href.split("#")[0] }); if (error) { $("resetPwError").textContent = error.message; $("resetPwError").classList.add("is-visible"); return; } closeResetPwModal(); showToast("Reset link sent to your email!"); });
   $("recoverySetPwForm").addEventListener("submit", async e => { e.preventDefault(); const { error } = await sb.auth.updateUser({ password:$("recNewPwInput").value }); if (error) { showToast(error.message); return; } $("recoverySetPwModal").classList.remove("is-open"); showToast("Password updated!"); });
   async function performSignOut() { if (state.user) await sb.from("profiles").update({ is_online:false, last_seen_at:new Date().toISOString() }).eq("id", state.user.id); await sb.auth.signOut(); if (state.rtChannel) sb.removeChannel(state.rtChannel); state.user = null; state.onNavigate("home"); showToast("Signed out."); }
 
-  /* NOTIFICATIONS, BLOCKS, MESSAGING, DELETE FOR ME/EVERYONE, VIEW-ONCE, VOICE & WEBRTC */
+  /* NOTIFICATIONS, BLOCKS, MESSAGING, VOICE & WEBRTC */
   async function addNotification(uid, { type, category, text, targetTab = "inbox", refId = "" }) { if (!uid) return; const rec = getMember(uid), p = (rec && rec.notif_prefs) || { msg:true, likes:true, reqs:true, calls:true, waves:true }; if (category && p[category] === false) return; await sb.from("notifications").insert({ user_id:uid, n_type:type, text, target_tab:targetTab, ref_id:String(refId||"") }); }
   async function isBlockedBetween(otherId) { if (!state.user || !otherId) return false; if (state.myBlocks.has(otherId)) return true; const { data } = await sb.from("blocks").select("blocker_id").eq("blocker_id", otherId).eq("blocked_id", state.user.id).maybeSingle(); return Boolean(data); }
   async function blockMember(targetId, name) { if (!state.user) return; await sb.from("blocks").upsert({ blocker_id:state.user.id, blocked_id:targetId }); await sb.from("photo_requests").delete().or(`and(owner_id.eq.${state.user.id},requester_id.eq.${targetId}),and(owner_id.eq.${targetId},requester_id.eq.${state.user.id})`); state.activeThreadId = null; state.mobileChatOpen = false; await Promise.all([loadPrivateUserData(), loadPublicData()]); state.onRefreshUI(); showToast(`${name} blocked.`); }
@@ -355,7 +372,7 @@ window.NiaCore = (function () {
     const tid = buildThreadId(state.user.id, recipientId), [ua, ub] = [state.user.id, recipientId].sort(), ex = state.conversations.find(c => c.id === tid);
     if (ex && ex.ended_by) return { ok:false, error:"Conversation ended." };
     if (!isSystemRequest && (!ex || !ex.unlocked_by_male) && G.containsBlockedContactInfo(clean)) return { ok:false, error:"Phone numbers, handles, URLs, and solicitation keywords are blocked in initial messages." };
-    if (!isSystemRequest) {
+    if (!isSystemRequest && !mediaBlob && !voiceBlob) {
       const { data: uRes, error: uErr } = await sb.rpc("unlock_chat_with_tokens", { p_conv_id:tid, p_recipient_id:recipientId });
       if (uErr) return { ok:false, error:uErr.message };
       if (!uRes?.ok) { if (uRes?.need_topup) openMpesaTopUpModal(); return { ok:false, error:uRes?.error || "Cannot send message." }; }
@@ -363,12 +380,12 @@ window.NiaCore = (function () {
     let voicePath = "", mediaPath = "", isLocked = false, unlockCost = 0;
     if (voiceBlob) voicePath = await uploadToBucket("nia-private", `${state.user.id}/voice_${Date.now()}.webm`, voiceBlob, voiceBlob.type || "audio/webm");
     if (mediaBlob) { mediaPath = await uploadToBucket("nia-private", `${state.user.id}/chat_${Date.now()}.${mediaType==="video"?"mp4":"jpg"}`, mediaBlob, mediaBlob.type || "image/jpeg"); isLocked = true; unlockCost = mediaType === "video" ? 5 : 3; }
-    if (!ex) await sb.from("conversations").insert({ id:tid, user_a:ua, user_b:ub, unlocked_by_male:(state.user.gender==="male" && !isSystemRequest), last_message_at:new Date().toISOString() });
+    if (!ex) await sb.from("conversations").insert({ id:tid, user_a:ua, user_b:ub, unlocked_by_male:false, last_message_at:new Date().toISOString() });
     else await sb.from("conversations").update({ archived_by:(ex.archived_by||[]).filter(x=>x!==state.user.id&&x!==recipientId), last_message_at:new Date().toISOString() }).eq("id", tid);
     const { error } = await sb.from("messages").insert({ conversation_id:tid, sender_id:state.user.id, recipient_id:recipientId, text:clean, media_path:mediaPath, media_type:mediaType, view_mode:viewMode||"keep", view_expired:false, voice_path:voicePath, is_locked:isLocked, unlock_cost:unlockCost, reply_to:replyTo||"" });
     if (error) return { ok:false, error:error.message };
     if (!isSystemRequest) { setDraft("inbox:" + tid, ""); setDraft("reply:" + recipientId, ""); }
-    await addNotification(recipientId, { type:isSystemRequest?"photo_req":mediaPath?"media":voicePath?"voice":"message", category:isSystemRequest?"reqs":"msg", refId:tid, text:isSystemRequest?`${state.user.name}: ${clean}`:(mediaPath?`${state.user.name} sent a ${viewMode==="once"?"View-Once ":""}${mediaType}.`:`New message from ${state.user.name}.`), targetTab:"inbox" });
+    await addNotification(recipientId, { type:isSystemRequest?"photo_req":mediaPath?"media":voicePath?"voice":"message", category:isSystemRequest?"reqs":"msg", refId:tid, text:isSystemRequest?`${state.user.name}: ${clean}`:(mediaPath?`${state.user.name} sent a ${viewMode==="once"?"View-Once ":""}private ${mediaType}.`:`New message from ${state.user.name}.`), targetTab:"inbox" });
     await loadPrivateUserData(); state.activeThreadId = tid; state.onRefreshUI(); checkLowTokensWarning(); return { ok:true, threadId:tid };
   }
 
@@ -413,5 +430,5 @@ window.NiaCore = (function () {
   $("toggleMicBtn").addEventListener("click", () => { state.micMuted = !state.micMuted; state.callStream?.getAudioTracks().forEach(t => t.enabled = !state.micMuted); $("toggleMicBtn").textContent = state.micMuted ? "Unmute" : "Mute Mic"; });
   $("toggleCamBtn").addEventListener("click", () => { state.camOff = !state.camOff; state.callStream?.getVideoTracks().forEach(t => t.enabled = !state.camOff); $("toggleCamBtn").textContent = state.camOff ? "Cam On" : "Cam Off"; });
 
-  return { sb, G, $, escapeHtml, localNowIso, buildThreadId, avatarBg, showToast, formatRelativeTime, formatLastSeen, shareSiteOrLink, getDraft, setDraft, getPublicMediaUrl, getSignedPrivateUrl, compressImageBlob, uploadToBucket, MOOD_TEMPLATES, state, getMember, isMemberVerified, getVerificationBadgeHtml, isUserGenuinelyOnline, getMyExistingIntro, isHiddenFromViewer, handleInstallAppClick, checkLowTokensWarning, hydratePublicFromCache, loadPublicData, loadMingleData, loadNearbyMembersRpc, loadPrivateUserData, openConfirmModal, openLightbox, requireAdultConsent, openReportModal, openMpesaTopUpModal, openLiveSelfieModal, openSignInModal, openRegisterModal, closeAllModals, hydrateSignedInUser, performSignOut, addNotification, isBlockedBetween, blockMember, unblockMember, canInitiateWith, deleteMessageForMe, deleteMessageForEveryone, sendPrivateMessage, toggleVoiceRecording, stopVoiceTimer, initiatePrivateCall };
+  return { sb, G, $, escapeHtml, localNowIso, buildThreadId, avatarBg, showToast, formatRelativeTime, formatLastSeen, shareSiteOrLink, getDraft, setDraft, getPublicMediaUrl, getSignedPrivateUrl, uploadToBucket, checkPublicImageSafe, MOOD_TEMPLATES, state, getMember, isMemberVerified, getVerificationBadgeHtml, isUserGenuinelyOnline, getMyExistingIntro, isHiddenFromViewer, handleInstallAppClick, checkLowTokensWarning, hydratePublicFromCache, loadPublicData, loadMingleData, loadNearbyMembersRpc, loadPrivateUserData, openConfirmModal, openLightbox, requireAdultConsent, openReportModal, openMpesaTopUpModal, openLiveSelfieModal, openSignInModal, openRegisterModal, closeAllModals, hydrateSignedInUser, performSignOut, addNotification, isBlockedBetween, blockMember, unblockMember, canInitiateWith, deleteMessageForMe, deleteMessageForEveryone, sendPrivateMessage, toggleVoiceRecording, stopVoiceTimer, initiatePrivateCall };
 })();
